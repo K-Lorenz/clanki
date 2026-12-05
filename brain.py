@@ -44,10 +44,13 @@ LINES = {  # Clänki ist immer den Tränen nahe (Stimme "Clänki weinerlich")
              "So schräg geht das nicht... dreh das Werkzeug bitte Richtung Arm... bitte..."],
     "wide": ["Mein Greifer passt nicht um {t}... er ist halt so klein... legst du es anders hin?",
              "Da komm ich nicht drum... kannst du {t} anders hinlegen? Bitte?"],
+    "push": ["Moment... ich muss mir {t} erst zurechtschubsen... liegt so schief...",
+             "Warte... ich schubs {t} kurz gerade... hoffentlich klappt das..."],
     "failed": ["Ich... ich schaff es einfach nicht... legst du es mir anders hin?",
                "Es rutscht mir immer weg... ich bin so ungeschickt... kannst du es anders hinlegen?"],
 }
 PICK_TRIES = 3  # Greifversuche, bevor er aufgibt
+PUSH_TRIES = 2  # so oft ein schräges Werkzeug selbst geradeschubsen, bevor er um Hilfe bittet
 DROP_TRIES = 2  # so oft nach einem Herunterfallen neu greifen
 RELEASE_DELAY = 1.0  # s nach dem Ankommen an der Hand, bevor auf "danke" losgelassen wird (zugreifen lassen)
 # Kommt er nicht näher (keine Fahrbasis, Räder blockiert, eingeklemmt): Person bitten herzukommen
@@ -134,13 +137,19 @@ class Brain:
                 r.table("grab")
             elif r.arm != "holding":
                 # 1. Versuch: Erkennung der letzten 5 s reicht (Tisch fährt mit, Werkzeuge liegen noch da); danach frisch
-                pos = r.tools(max_age=5 if self.tries == 0 else 0).get(self.tool)
+                pos = r.tools(max_age=5 if self.tries == 0 and self.pushes == 0 else 0).get(self.tool)
                 if pos is None:  # in der Zwischenzeit weggenommen oder nicht mehr erkannt
                     name = NAMES.get(self.tool, self.tool)
                     self._say("gone", t=name, T=name[0].upper() + name[1:])
                     self._to("IDLE")
                     return
                 problem = r.grasp_problem(self.tool) if hasattr(r, "grasp_problem") else None
+                if problem == "skew" and self.pushes < PUSH_TRIES and hasattr(r, "arm_push") and r.arm_push(self.tool):
+                    self.pushes += 1  # selbst zurechtschubsen, danach frisch erkennen und nochmal prüfen
+                    if self.pushes == 1:
+                        name = NAMES.get(self.tool, self.tool)
+                        self._say("push", t=name, T=name[0].upper() + name[1:])
+                    return
                 if problem:  # so kann der Greifer nicht zupacken: lieber Bescheid sagen als blind greifen
                     name = NAMES.get(self.tool, self.tool)
                     self._say(problem, t=name, T=name[0].upper() + name[1:])
@@ -276,7 +285,7 @@ class Brain:
         if state == "DRIVE":
             self.best, self.stuck, self.waiting = math.inf, 0.0, False
         if state == "PICK":
-            self.tries = 0
+            self.tries = self.pushes = 0
         if state == "HANDOVER":
             self.offered, self.release_wanted = None, False
 
@@ -397,7 +406,26 @@ if __name__ == "__main__":
     brain.bring("wrench")
     run(30, until=lambda: brain.state == "IDLE")
     assert said and said[-1] in [l.format(t=NAMES["wrench"]) for l in LINES["skew"]] and robot.arm == "home", said
-    del robot.grasp_problem
+    # Schubsen kann es: erst geradeschubsen, dann greifen; hilft Schubsen nicht, nach PUSH_TRIES Bescheid sagen
+    pushed = []
+    robot.arm_push = lambda name: pushed.append(name) or True
+    robot.grasp_problem = lambda name: None if pushed else "skew"
+    said.clear()
+    brain.bring("wrench")
+    run(60, until=lambda: robot.arm == "holding")
+    assert pushed == ["wrench"] and robot.arm == "holding", (pushed, robot.arm)
+    assert said[0] in [l.format(t=NAMES["wrench"]) for l in LINES["push"]], said
+    run(60, until=lambda: brain.state == "HANDOVER" and robot.arm == "handover")
+    brain.release()
+    run(10, until=lambda: brain.state == "IDLE")
+    robot.on_table["wrench"] = (0.2, 0.0)
+    pushed.clear()
+    robot.grasp_problem = lambda name: "skew"
+    said.clear()
+    brain.bring("wrench")
+    run(60, until=lambda: brain.state == "IDLE")
+    assert len(pushed) == PUSH_TRIES and said[-1] in [l.format(t=NAMES["wrench"]) for l in LINES["skew"]], (pushed, said)
+    del robot.grasp_problem, robot.arm_push
 
     robot.person_pos = [1.0, 5.0]
     brain.come()

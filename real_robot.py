@@ -406,6 +406,28 @@ class RealRobot:
         d = max(dets, key=lambda d: d["conf"])
         return vision.grasp_check(H, d["poly"], d["center"], d["angle"])
 
+    def arm_push(self, name):
+        """Werkzeug liegt zu schräg (grasp_problem "skew"): ein Ende schubsen, bis es zur Armrichtung zeigt.
+        -> True, wenn geschubst wird (danach neu erkennen), False, wenn es keinen erreichbaren Schubs gibt."""
+        import vision
+        dets = [d for d in self.table_dets if d["name"] == name]
+        H = self._table[0].H if self._table else None
+        if not dets or H is None or not self.arm_dev:
+            return False
+        d = max(dets, key=lambda d: d["conf"])
+        plan = vision.push_plan(H, d["poly"], d["angle"], d["center"])
+        if plan is None:
+            return False
+        start, stop = (pick_mm(*p) for p in plan)  # wie beim Greifen: Greifermitte, nicht Armmitte
+        log(f"Schubse {name}: ({start[0]:.0f}, {start[1]:.0f}) -> ({stop[0]:.0f}, {stop[1]:.0f}) mm")
+        self.arm = "home"
+
+        def job(a):
+            a.push(start, stop)
+            a.rest()  # aus dem Bild, damit die nächste Erkennung das Werkzeug frei sieht
+        self._arm_job(job, 2.0)
+        return True
+
     def pick_ok(self):
         """Hat das Greifen geklappt? Greifer nicht ganz zu UND das Werkzeug liegt nicht mehr an seiner Stelle
         (Tischkamera). Ohne echten Arm: ja."""

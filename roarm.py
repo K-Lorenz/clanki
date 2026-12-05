@@ -13,6 +13,7 @@ Befehle laut Firmware (github.com/waveshareteam/roarm_m2, RoArm-M2_example/json_
 """
 import glob
 import json
+import math
 import os
 import sys
 import time
@@ -22,6 +23,9 @@ Z_ABOVE = 120.0    # mm über der Arm-Basis: Anfahrhöhe über dem Werkzeug (nac
 Z_GRAB = 20.0      # mm: Greifhöhe (nach der Einmessung: Tisch + GRAB_TABLE)
 GRAB_TABLE = 12.0  # mm über der eingemessenen Tischfläche greifen (halbe Werkzeugdicke)
 ABOVE_TABLE = 100.0  # mm über der Tischfläche anfahren
+PUSH_TABLE = 6.0   # mm über der Tischfläche schubsen (Backen treffen die Werkzeugkante, schleifen nicht)
+Z_PUSH = 26.0      # mm: Schubhöhe (nach der Einmessung: Tisch + PUSH_TABLE)
+PUSH_STEP = 10.0   # mm je Teilstrecke beim Schubsen
 
 
 Z_FLOOR = None      # mm: tiefster erlaubter Punkt (Tischfläche + TABLE_CLEAR), kommt aus der Einmessung
@@ -30,9 +34,10 @@ TABLE_CLEAR = 3.0   # mm: so weit bleibt der Greifer immer über der eingemessen
 
 def set_table_height(z_table_mm):
     """Tischhöhe aus der Einmessung (real_robot: Arm einmessen) übernehmen."""
-    global Z_GRAB, Z_ABOVE, Z_FLOOR
+    global Z_GRAB, Z_ABOVE, Z_FLOOR, Z_PUSH
     Z_FLOOR = z_table_mm + TABLE_CLEAR
     Z_GRAB, Z_ABOVE = max(z_table_mm + GRAB_TABLE, Z_FLOOR), z_table_mm + ABOVE_TABLE
+    Z_PUSH = max(z_table_mm + PUSH_TABLE, Z_FLOOR)
 GRIP_OPEN, GRIP_CLOSED = 1.57, 3.14   # rad, aus json_cmd.h ("release"/"grab")
 GRIP_HALF = GRIP_OPEN  # rad: Öffnung zum Greifen/Loslassen. Halb offen (2.3) war schneller, aber zu knapp (05.12.)
 HANDOVER = (300.0, 0.0, 200.0)        # mm: Übergabepose ohne gesehene Hand: geradeaus nach vorn zur Person
@@ -208,6 +213,17 @@ class RoArm:
         self.grip(False)
         self.move(x_mm, y_mm, Z_ABOVE)
 
+    def push(self, start, stop):
+        """Werkzeug schubsen: Greifer zu, bei start auf Schubhöhe absenken, in kleinen Schritten zu stop ziehen (die
+        Firmware fährt sonst Gelenkwinkel, keine Gerade), hoch. start/stop in mm wie bei pick()."""
+        self.grip(True)
+        self.move(*start, Z_ABOVE)
+        self.move(*start, Z_PUSH, spd=SPEED_DOWN)
+        n = max(1, int(math.dist(start, stop) // PUSH_STEP))
+        for i in range(1, n + 1):
+            self.move(*(a + (b - a) * i / n for a, b in zip(start, stop)), Z_PUSH, spd=SPEED_DOWN)
+        self.move(*stop, Z_ABOVE)
+
     def handover(self):
         self.move(*HANDOVER, spd=SPEED_CARRY)
 
@@ -297,6 +313,14 @@ def selftest():
     arm.move(250, 0, -200)
     assert arm.s.sent[-2]["z"] == -114.0 + TABLE_CLEAR, arm.s.sent[-2]
     assert dt is not None and p[:2] == (250, -40), (p, dt)
+    # Schubsen: Greifer zu, unten in Schritten von start nach stop, nie unter den Tischschutz, danach hoch
+    arm.s.sent.clear()
+    arm.push((200.0, 0.0), (200.0, 35.0))
+    moves = [(c["x"], c["y"], c["z"]) for c in arm.s.sent if c["T"] == 104]
+    low = [m for m in moves if m[2] == Z_PUSH]
+    assert low[0][:2] == (200, 0) and low[-1][:2] == (200, 35) and len(low) == 4, moves
+    assert all(m[2] >= Z_FLOOR for m in moves) and moves[-1][2] == Z_ABOVE, moves
+    assert [c["cmd"] for c in arm.s.sent if c["T"] == 106] == [GRIP_CLOSED]
     print("ok")
 
 

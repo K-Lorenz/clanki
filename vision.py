@@ -282,6 +282,41 @@ def grasp_check(H, poly, center, angle):
     return "wide" if hi - lo > GRIP_MAX_MM else None
 
 
+PUSH_IN = 0.015     # m: so weit vom Werkzeugende nach innen ansetzen (ganz außen rutscht der Greifer vorbei)
+PUSH_CLEAR = 0.025  # m: Greifermitte so weit neben der Werkzeugkante absetzen (halbe Backenbreite + Luft)
+PUSH_JAW = 0.012    # m: halbe Dicke des geschlossenen Greifers (Kalibrierknopf)
+PUSH_GAIN = 1.2     # Kalibrierknopf: Schubweg = Bogen am Ende × GAIN (dreht sich um einen Punkt nahe der Mitte)
+PUSH_MAX = 0.06     # m: höchstens so weit auf einmal schubsen
+REACH_M = (0.13, 0.42)  # m: Reichweite des Arms auf dem Tisch
+
+
+def push_plan(H, poly, angle_px, center_px):
+    """Werkzeug liegt zu schräg zur Armrichtung: ein Ende quer zur Längsachse schubsen, damit es sich zur Armrichtung
+    dreht. -> (start, ende) in m im Arm-System (Greifermitte zieht dazwischen über den Tisch) oder None."""
+    p = np.array(to_table(H, center_px))
+    q = np.array(to_table(H, (center_px[0] + 10 * math.cos(angle_px), center_px[1] + 10 * math.sin(angle_px))))
+    a = (q - p) / np.linalg.norm(q - p)
+    delta = math.remainder(math.atan2(a[1], a[0]) - math.atan2(p[1], p[0]), math.pi)  # Schräglage, ±90°
+    mm = cv2.perspectiveTransform(np.float32(poly).reshape(-1, 1, 2), H).reshape(-1, 2).astype(float)
+    c = mm.mean(0)
+    n = np.array([-a[1], a[0]])
+    along, across = (mm - c) @ a, (mm - c) @ n
+    # das weiter vom Schwerpunkt entfernte Ende: längerer Hebel, und der Schwerpunkt dreht kaum mit
+    s = along.min() if -along.min() > along.max() else along.max()
+    s -= math.copysign(PUSH_IN, s)
+    end = c + s * a
+    half = float(np.abs(across[np.abs(along - s) < 0.01]).max(initial=0.01))
+    # Ende bewegt sich bei Drehung um dtheta um dtheta*s quer: dtheta = -delta
+    d = -delta * s
+    way = min(abs(d) * PUSH_GAIN, PUSH_MAX)
+    direction = math.copysign(1.0, d) * n
+    start = end - direction * (half + PUSH_CLEAR)
+    stop = end + direction * (way - half - PUSH_JAW)  # Greifer schiebt die Kante, nicht die Mitte
+    if not all(REACH_M[0] <= np.linalg.norm(x) <= REACH_M[1] for x in (start, stop)):
+        return None
+    return tuple(map(float, start)), tuple(map(float, stop))
+
+
 GRIP_DIFF = 35      # Graustufen: so viel Unterschied zum Bild vor dem Griff = Arm
 TIP_AHEAD = 0.02    # m: Greiferspitze liegt so weit vor der Greifermitte (Kalibrierknopf)
 
@@ -536,6 +571,20 @@ def selftest():
     assert grasp_check(H1, stick, (300, 0), math.pi / 2) == "skew"  # quer zum Arm
     block = [(270, -40), (330, -40), (330, 40), (270, 40)]  # 80 mm breit
     assert grasp_check(H1, block, (300, 0), 0.0) == "wide"
+    # Schubsen: Stab 140 x 20 mm um (250, 0), 50° schräg zur Armrichtung -> ein Ende so schubsen, dass er sich
+    # zur Armrichtung dreht; gerader Stab braucht keins
+    for skew in (math.radians(50), math.radians(-50), math.radians(130)):
+        a = np.array([math.cos(skew), math.sin(skew)])
+        n = np.array([-a[1], a[0]])
+        bar = [tuple(np.array([250, 0]) + s * 70 * a + t * 10 * n) for s, t in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+        start, stop = push_plan(H1, bar, skew, (250, 0))
+        d = np.subtract(stop, start)
+        tip = np.array([0.25, 0]) + 0.07 * a * np.sign((np.array(start) - (0.25, 0)) @ a)  # geschubstes Ende
+        turned = tip + d - (0.25, 0)  # Schwerpunkt bleibt etwa: neue Achse
+        before_deg = abs(math.remainder(skew, math.pi))
+        after_deg = abs(math.remainder(math.atan2(turned[1], turned[0]), math.pi))
+        assert after_deg < before_deg and abs(d @ a) < 1e-6, (skew, before_deg, after_deg)
+        assert np.linalg.norm(d) <= PUSH_MAX + PUSH_CLEAR + 0.02
     # Arm-Sockel (an der Arm-Basis) ist kein Werkzeug, ein Werkzeug 30 cm entfernt schon
     from types import SimpleNamespace
     near = lambda poly: Vision.near_arm(SimpleNamespace(H=H1), poly)

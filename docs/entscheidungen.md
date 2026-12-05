@@ -35,8 +35,11 @@ Ein durchgehender Ablauf: *„Hey Clanki, bring mir die Ratsche.“* → Clanki 
 | Werkzeuge erkennen | OpenCV trennt sie vom hellen Tisch, DINOv2 erkennt sie an angelernten Vorlagen (`table.py`) | YOLOE mit Text-Prompts verwechselte die ähnlichen Werkzeuge (rot-schwarze Griffe), YOLOE mit Bild-Prompts ebenso; DINOv2-Wiedererkennung: 20/21 richtig |
 | Werkzeuge ablegen | flach, ohne Berührung, in markierter Zone, radial zur Arm-Basis | Bin-Picking aus einer Kiste ist in 47 h unrealistisch |
 | Greifpunkt | dickste Stelle nahe dem Schwerpunkt (Distanztransformation), Winkel aus lokaler Hauptachse; Pixel → Arm-mm per Homographie aus der Einmessseite (`/armcal`), Versatz + Greifhöhe in `/armtest` | Rechteckmitte lag bei Zange/Schlüssel neben dem Werkzeug |
+| Schräg liegendes Werkzeug | selbst geradeschubsen (`vision.push_plan`, `roarm.push`): Greifer zu, ein Ende quer zur Achse schieben, bis zu 2×, dann erst um Hilfe bitten | Greifer hat kein Handgelenk, das Werkzeug muss ungefähr in Armrichtung liegen |
 
 ## Gelernt
+
+- **Greifen prüfen mit `greifserie.py`** (Dienst vorher stoppen): `tisch` ertastet die Tischhöhe (05.12. abends: −120 mm statt eingetragener −114 → Greifer stand 14 mm über dem Tisch, Backe schob den Griff weg). Die automatische Einmessung (`/armcal` „automatisch“) lag auf Greifhöhe 40–55 mm radial daneben, Griffe hielten erst mit −35…−55 mm radialem Ausgleich. Einmessen per Ablegen/Wiederaufnehmen (`einmessen`) taugt nicht: der Greifer hält die Ratsche nicht am angelernten Punkt, sondern wo er sie erwischt, und sie verrutscht beim Ablegen.
 
 - **YOLOE-26 vergibt pro Bildbereich nur eine Klasse.** Ein Werkzeug vor einer Person ging als „person“ unter → Person- und Werkzeugerkennung getrennt.
 - Text-Prompts liefern für Werkzeuge Konfidenzen von 0,05–0,5 und verwechseln Namen; für bestimmte, einzelne Werkzeuge taugt Wiedererkennung an Vorlagen deutlich besser.
