@@ -104,16 +104,18 @@ GRASPLOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "grasplog") 
 PICK_OFFSET = [0.0, 0.0]
 # mm quer zur Armrichtung (links positiv): eine Backe des RoArm-Greifers ist fest, die Mitte zwischen den
 # geöffneten Backen liegt neben der Armmitte. Mittig angefahren landet die feste Backe AUF dem Werkzeug und
-# schiebt es weg (grasplog 05.12.). Im Greiftest einstellbar, kommt aus calib.json. Lehr-Runden 05.12. abends:
-# Konrad schob den Arm im Mittel 9,6 ± 4,7 mm RECHTS neben den Griffpunkt -> grip_side_mm = -10
+# schiebt es weg (grasplog 05.12.). Im Greiftest einstellbar, kommt aus calib.json. Von Hand geführte Lehr-Runden
+# 05.12. abends (greifserie.py lehren): Armmitte 14,5 mm LINKS und 14,6 mm Richtung Arm-Basis neben dem Griffpunkt,
+# Backen auf Tischhöhe -> grip_side_mm = 14.5, grip_along_mm = -14.6, grab_table_mm = 3
 GRIP_SIDE = [10.0]
+GRIP_ALONG = [0.0]  # mm in Armrichtung (vom Arm weg positiv), dreht mit der Armrichtung mit (PICK_OFFSET nicht)
 
 
 def pick_mm(x, y):
     """Werkzeugposition (m, Arm-System) -> Greifbefehl in mm: + Versatz (fest) + seitlich zur Armrichtung."""
     a = math.atan2(y, x)
-    return (x * 1000 + PICK_OFFSET[0] - GRIP_SIDE[0] * math.sin(a),
-            y * 1000 + PICK_OFFSET[1] + GRIP_SIDE[0] * math.cos(a))  # mm (x vom Arm weg, y nach links): Korrektur fürs Greifen, aus calib.json
+    return (x * 1000 + PICK_OFFSET[0] - GRIP_SIDE[0] * math.sin(a) + GRIP_ALONG[0] * math.cos(a),
+            y * 1000 + PICK_OFFSET[1] + GRIP_SIDE[0] * math.cos(a) + GRIP_ALONG[0] * math.sin(a))  # mm (x vom Arm weg, y nach links): Korrektur fürs Greifen, aus calib.json
 
 
 def load_table_height():
@@ -125,6 +127,7 @@ def load_table_height():
         c = json.load(open(vision.CALIB))
         PICK_OFFSET[:] = c.get("pick_offset_mm", [0.0, 0.0])
         GRIP_SIDE[0] = c.get("grip_side_mm", GRIP_SIDE[0])
+        GRIP_ALONG[0] = c.get("grip_along_mm", GRIP_ALONG[0])
         roarm.GRAB_TABLE = c.get("grab_table_mm", roarm.GRAB_TABLE)
         z = c.get("z_table_mm")
         if z is not None:
@@ -386,9 +389,9 @@ class RealRobot:
             if c is None:
                 log("Greifer im Bild nicht gefunden, keine Korrektur")
                 return
-            # gewollt steht die Armmitte um GRIP_SIDE neben dem Greifpunkt (feste Backe), das ist kein Fehler
-            ang = math.atan2(target[1], target[0])
-            want = (target[0] - GRIP_SIDE[0] / 1000 * math.sin(ang), target[1] + GRIP_SIDE[0] / 1000 * math.cos(ang))
+            # gewollt steht die Armmitte um GRIP_SIDE/GRIP_ALONG neben dem Greifpunkt (Greifer-Bauform), kein Fehler
+            cmd = pick_mm(*target)
+            want = ((cmd[0] - PICK_OFFSET[0]) / 1000, (cmd[1] - PICK_OFFSET[1]) / 1000)
             err = (want[0] - c[0], want[1] - c[1])
             log(f"Greifer steht {err[0] * 1000:+.0f} / {err[1] * 1000:+.0f} mm neben dem Greifpunkt")
             total = (applied[0] + err[0], applied[1] + err[1])
@@ -1466,10 +1469,15 @@ elif __name__ == "__main__":
     assert len(moves) >= 1 and all(m[0] > 330 for m in moves) and abs(moves[-1][0] - 380) < 25, moves
     # Greifbefehl: seitlicher Versatz steht immer quer zur Armrichtung (geradeaus -> y, zur Seite -> x)
     side, GRIP_SIDE[0] = GRIP_SIDE[0], 10.0
+    along, GRIP_ALONG[0] = GRIP_ALONG[0], 0.0
     assert all(abs(a - b) < 1e-6 for a, b in zip(pick_mm(0.3, 0.0), (300 + PICK_OFFSET[0], 10 + PICK_OFFSET[1])))
     gx, gy = pick_mm(0.0, -0.3)  # Arm zeigt nach rechts: "links davon" ist +x
     assert abs(gx - (10 + PICK_OFFSET[0])) < 1e-6 and abs(gy - (-300 + PICK_OFFSET[1])) < 1e-6, (gx, gy)
     GRIP_SIDE[0] = side
+    GRIP_ALONG[0] = -20.0  # in Armrichtung: geradeaus -> x, zur Seite -> y
+    assert all(abs(a - b) < 1e-6 for a, b in zip(pick_mm(0.3, 0.0), (280 + PICK_OFFSET[0], PICK_OFFSET[1] + side)))
+    assert abs(pick_mm(0.0, -0.3)[1] - (-300 + 20 + PICK_OFFSET[1])) < 1e-6
+    GRIP_ALONG[0] = along
     # Kalibrierung: 100°-Kamera, 4° verdreht, Person 1 m hoch im Bild bei Abstand 1/0,5 = 2 m -> Faktor 1,0
     samples = [(x, 0.5, math.radians(x * 50 + 4), 2.0) for x in (-0.9, -0.6, -0.2, 0.1, 0.4, 0.7, 0.8, 0.95)]
     hfov, offset, k = fit_front(samples)

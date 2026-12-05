@@ -377,9 +377,8 @@ def run(rounds, radial=0.0, teach=None):
             row["abgelegt_mm"] = [round(px, 1), round(py, 1)]
         frame, d, rf = detect(f"r{k:02d}-nachher")
         if held and rf is not None:
-            # die gegriffene Stelle liegt jetzt an der festen Backe = Armmitte (Befehl), nicht in der Mitte zwischen
-            # den offenen Backen: die Klappbacke schiebt den Griff beim Zugreifen an die feste Backe
-            row["treffer"] = local(rf, (px, py))
+            # die gegriffene Stelle liegt jetzt bei P (der Befehl pick_mm(P) enthält den Greifer-Versatz)
+            row["treffer"] = local(rf, place)
         rows.append(row)
         print(json.dumps(row), flush=True)
         with open(f"{out}/runden.jsonl", "a") as f:
