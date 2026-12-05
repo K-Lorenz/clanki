@@ -213,10 +213,10 @@ export function createAudio({ onSpeaking = () => {}, onError = () => {} } = {}) 
     pump();
   }
 
-  function cancelSources(speechOnly) {
+  function cancelSources(kind) {
     const now = context?.currentTime ?? 0;
     for (const [source, item] of sources) {
-      if (speechOnly && item.kind !== "speech") continue;
+      if (kind && item.kind !== kind) continue;
       sources.delete(source);
       source.onended = null;
       source.stop();
@@ -233,14 +233,20 @@ export function createAudio({ onSpeaking = () => {}, onError = () => {} } = {}) 
 
   function interrupt() {
     queuedSpeech = [];
-    cancelSources(true);
+    cancelSources("speech");
+    pump();
+  }
+
+  function stopCues() {
+    pendingCue = priorityCue = null;
+    cancelSources("cue");
     pump();
   }
 
   function stop() {
     pendingCue = priorityCue = null;
     queuedSpeech = [];
-    cancelSources(false);
+    cancelSources();
     pump();
   }
 
@@ -269,5 +275,5 @@ export function createAudio({ onSpeaking = () => {}, onError = () => {} } = {}) 
     }
   }
 
-  return { unlock, preload, enqueuePcm, cue, interrupt, stop, shouldMuteMic, close };
+  return { unlock, preload, enqueuePcm, cue, stopCues, interrupt, stop, shouldMuteMic, close };
 }

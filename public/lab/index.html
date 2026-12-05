@@ -32,7 +32,7 @@
     <section class="page-heading" aria-labelledby="page-title">
       <div><h1 id="page-title">Sprachlabor<span aria-hidden="true">.</span></h1>
       <p>Sprich mit Clanki und teste seine Roboterbefehle in der Simulation.</p></div>
-      <div class="session-status" role="status"><i class="indicator"></i><span id="state-label">Nicht verbunden</span></div>
+      <div class="session-status" role="status"><i class="indicator"></i><span id="state-label">Gespräch inaktiv</span></div>
     </section>
     <div class="workbench">
       <section class="console" aria-labelledby="console-title">
@@ -52,6 +52,13 @@
             <option value="stopped">Stopp</option><option value="picking">Greifen</option><option value="offering">Überreichen</option>
           </select><svg class="icon"><use href="#i-down"/></svg></div>
           <button type="button" id="audition" class="audition-play" title="Tonprobe abspielen" aria-label="Tonprobe abspielen"><svg class="icon"><use href="#i-play"/></svg></button>
+        </div>
+        <div class="hotspot-test">
+          <label for="hotspot">Hotspot simulieren</label>
+          <div class="selector"><select id="hotspot">
+            <option value="connected">Verbunden</option>
+            <option value="disconnected">Getrennt</option>
+          </select><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></div>
         </div>
       </section>
       <section class="panel transcript-panel" aria-labelledby="transcript-title">

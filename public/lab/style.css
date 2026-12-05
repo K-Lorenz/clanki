@@ -61,6 +61,8 @@ h2 { font-size:1.13rem; font-weight:660; letter-spacing:-.034em; display:flex; a
 .audition { border-top:1px solid #ffffff25; margin-top:1rem; padding-top:.9rem; gap:.45rem; }
 .audition label { display:flex; align-items:center; gap:.45rem; margin-right:auto; }
 .audition label .icon { width:1rem; height:1rem; }
+.hotspot-test { display:flex; align-items:center; justify-content:space-between; gap:.75rem; margin-top:.7rem; }
+.hotspot-test label { color:var(--console-dim); font-size:.875rem; }
 .selector { position:relative; }
 .selector select { appearance:none; padding:.35rem 1.65rem .35rem .6rem; color:#ebf0ec; background:#2e4135; border:1px solid #627567; border-radius:.4rem; font-size:.875rem; min-height:2.15rem; }
 .selector>.icon { position:absolute; pointer-events:none; right:.42rem; top:50%; width:.85rem; height:.85rem; transform:translateY(-50%); color:#d5dfd6; }

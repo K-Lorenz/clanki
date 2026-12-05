@@ -7,7 +7,7 @@ const messages = byId('messages');
 const lines = new Map();
 const commands = new Map();
 const names = {agent: 'Clanki', user: 'Du', system: 'System'};
-const stateLabels = {idle: 'Nicht verbunden', connecting: 'Verbindet …', listening: 'Verbunden', speaking: 'Clanki spricht'};
+const stateLabels = {idle: 'Gespräch inaktiv', connecting: 'Gesprächsaufbau …', listening: 'Clanki hört zu', speaking: 'Clanki spricht'};
 const commandStatus = {running: 'Läuft', done: 'Ausgeführt', error: 'Fehler', cancelled: 'Abgebrochen'};
 const timestamp = new Intl.DateTimeFormat('de-DE', {hour:'2-digit', minute:'2-digit', second:'2-digit'});
 const sameDocument = location.pathname + location.search;
@@ -164,8 +164,9 @@ function refreshControls() {
   icon(byId('mute'), muted ? 'muted' : 'mic');
   byId('message').disabled = !connected || closing;
   byId('send').disabled = !connected || closing || sending || !byId('message').value.trim();
-  byId('audition').disabled = active || samplePending;
-  byId('cue').disabled = active;
+  const canPreview = !active && byId('hotspot').value === 'connected';
+  byId('audition').disabled = !canPreview || samplePending;
+  byId('cue').disabled = !canPreview;
   document.body.dataset.state = state;
   byId('state-label').textContent = stateLabels[state];
 }
@@ -200,6 +201,11 @@ function clearHistory() {
   byId('message').value = '';
   byId('timer').textContent = '00:00';
 }
+
+byId('hotspot').addEventListener('change', () => {
+  session.setHotspotConnected(byId('hotspot').value === 'connected');
+  refreshControls();
+});
 
 byId('talk').addEventListener('click', async () => {
   showError('');
