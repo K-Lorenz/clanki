@@ -12,9 +12,10 @@ import numpy as np
 import openwakeword
 import pyaudio
 from elevenlabs.client import ElevenLabs
-from elevenlabs.conversational_ai.conversation import ClientTools, Conversation, ConversationInitiationData
-from elevenlabs.conversational_ai.default_audio_interface import DefaultAudioInterface
+from elevenlabs.conversational_ai.conversation import AudioInterface, ClientTools, Conversation, ConversationInitiationData
 from openwakeword.model import Model
+
+from emote_audio import FRAME_BYTES, RATE
 
 # "hey clanki" (selbst trainiert, siehe docs/entscheidungen.md); "hey jarvis" nur als Rückfall
 _OWN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models/hey_clanki.onnx")
@@ -44,15 +45,60 @@ def load_env():
                 os.environ.setdefault(key.strip(), value.strip().strip('"\''))
 
 
+class FaceAudioInterface(AudioInterface):
+    def __init__(self, brain, audio):
+        self.brain = brain
+        self.audio = audio
+        self.mic = None
+        self.device = None
+
+    def start(self, input_callback):
+        def capture(data, _frames, timing, _status):
+            duration = len(data) / (RATE * FRAME_BYTES)
+            adc_time = timing["input_buffer_adc_time"]
+            elapsed = timing["current_time"] - adc_time if adc_time else duration
+            started = time.monotonic() - max(elapsed, duration)
+            input_callback(self.audio.filter_mic(data, started))
+            return None, pyaudio.paContinue
+
+        self.device = pyaudio.PyAudio()
+        try:
+            self.mic = self.device.open(format=pyaudio.paInt16, channels=1, rate=RATE,
+                                        input=True, frames_per_buffer=4000, stream_callback=capture)
+        except Exception:
+            self.stop()
+            raise
+
+    def stop(self):
+        try:
+            if self.mic is not None:
+                self.mic.close()
+                self.mic = None
+        finally:
+            if self.device is not None:
+                self.device.terminate()
+                self.device = None
+            self.interrupt()
+
+    def output(self, audio):
+        self.audio.speech(audio)
+
+    def interrupt(self):
+        self.audio.interrupt()
+        self.brain.speak_audio(0)
+
+
 class Voice:
-    def __init__(self, brain, log=print):
+    def __init__(self, brain, *, audio, log=print):
         self.brain, self.log = brain, log
+        self.audio = audio
+        audio.on_speech = brain.speak_audio
         load_env()
         self.client = ElevenLabs(api_key=os.environ["ELEVENLABS_API_KEY"])
         self.agent_id = os.environ["ELEVENLABS_AGENT_ID"]
         self.wakeword = Model(wakeword_model_paths=[WAKEWORD])
         self.trigger = threading.Event()
-        self.conv = self.audio = None
+        self.conv = None
         self._speaking = threading.Lock()
         try:  # Statusmeldungen mit derselben Stimme wie der Agent
             tts = self.client.conversational_ai.agents.get(self.agent_id).conversation_config.tts
@@ -81,20 +127,11 @@ class Voice:
             threading.Thread(target=self._speak, args=(text,), daemon=True).start()
 
     def _speak(self, text):
-        with self._speaking:  # mehrere Meldungen nacheinander, nicht übereinander
+        with self._speaking:  # Gleichzeitig eintreffende Statusmeldungen nacheinander synthetisieren.
             try:
                 pcm = b"".join(self.client.text_to_speech.convert(
                     self.voice_id, text=text, model_id=self.tts_model, output_format="pcm_16000"))
-                if self.conv is not None and self.audio is not None:
-                    # Gespräch läuft: hinten an die Ausgabe des Agenten hängen, damit nie zwei Stimmen
-                    # gleichzeitig sprechen (klang wie zwei Clankis)
-                    self.audio.output(pcm)
-                    return
-                pa = pyaudio.PyAudio()
-                out = pa.open(rate=16000, channels=1, format=pyaudio.paInt16, output=True)
-                out.write(pcm)
-                out.close()
-                pa.terminate()
+                self.audio.speech(pcm, status=True)
             except Exception as e:  # Netz/Audio weg: nicht den Roboter stören
                 self.log(f"(nicht gesprochen: {e}) {text}")
 
@@ -158,12 +195,13 @@ class Voice:
         while True:
             try:
                 self._wait_for_wake()
+                self.brain.set_listening(True)
+                self.audio.wake(self.brain.face)
                 self.log("Clanki hört zu …")
-                self.audio = DefaultAudioInterface()
                 self.conv = Conversation(
                     self.client, self.agent_id, requires_auth=True,
                     config=ConversationInitiationData(dynamic_variables={"greeting": random.choice(GREETINGS)}),
-                    audio_interface=self.audio,
+                    audio_interface=FaceAudioInterface(self.brain, self.audio),
                     client_tools=self._tools(),
                     callback_agent_response=lambda r: self.log(f"Clanki: {r}"),
                     callback_user_transcript=self._heard,
@@ -172,18 +210,22 @@ class Voice:
                 threading.Thread(target=self._keep_alive, args=(self.conv,), daemon=True).start()
                 self.conv.wait_for_session_end()
                 self.log("Session beendet, warte auf Wake-Word.")
+                continue
             except Exception as e:  # Mikro kurz belegt, Netz weg …: nicht still sterben, gleich nochmal
                 self.log(f"Sprache gestört, neuer Versuch: {e}")
-                time.sleep(2)
             finally:
-                self.conv = self.audio = None
+                self.conv = None
+                self.brain.set_listening(False)
+            time.sleep(2)
 
     def _wait_for_wake(self):
         pa = pyaudio.PyAudio()
-        stream = pa.open(rate=16000, channels=1, format=pyaudio.paInt16, input=True, frames_per_buffer=1280)
+        stream = pa.open(rate=RATE, channels=1, format=pyaudio.paInt16, input=True, frames_per_buffer=1280)
         try:
             while not self.trigger.is_set():
-                frame = np.frombuffer(stream.read(1280, exception_on_overflow=False), dtype=np.int16)
+                data = stream.read(1280, exception_on_overflow=False)
+                started = time.monotonic() - len(data) / (RATE * FRAME_BYTES)
+                frame = np.frombuffer(self.audio.filter_mic(data, started), dtype=np.int16)
                 if max(self.wakeword.predict(frame).values()) > THRESHOLD:
                     break
         finally:

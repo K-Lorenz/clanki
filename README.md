@@ -28,8 +28,26 @@ uv run sim.py              # Simulation, Steuerung per Tastatur
 | `base.py` | Fahrbasis: zwei STS3215-Bus-Servos als Antriebsräder (Radmodus, Notbremse ohne Befehl); `uv run base.py test` = Selbsttest |
 | `roarm.py` | Waveshare RoArm-M2 per USB (JSON, Befehle aus dem Firmware-Quelltext); `uv run roarm.py` = Arm suchen + Position |
 | `run.py` | Clanki auf dem Pi: `uv run run.py` (Tippbefehle) oder `--voice` |
+| `face_display.py` | Clankis Gesichter ohne Hardware im Fenster oder Vollbild ansehen |
 
 Wer Fahrbasis/Tisch/Arm baut, implementiert nur die Methoden aus `Robot` in `robot.py`.
+
+## Clankis Gesicht
+
+Die [Übersicht](faces/overview.png) und die [animierte Vorschau](faces/preview.gif) zeigen alle 24 Gesichter. Die Simulation zeigt das Gesicht neben dem Raum. Auf dem Pi folgt es der Ablaufsteuerung, der Fahrt per Browser und der Sprachsession.
+
+```sh
+uv run face_display.py --list                 # alle Gesichter und ihre IDs
+uv run face_display.py --clip happy           # ein Gesicht mit Ton ausprobieren
+uv run face_display.py --full                 # Vollbildvorschau ohne Roboter
+uv run run.py --face --voice --http 8080       # Live-Gesicht auf dem Pi
+```
+
+In der Vorschau wechseln Pfeiltasten und Leertaste das Gesicht. Im Live-Betrieb weckt die Leertaste den Sprachmodus, wenn er aktiv ist. Escape schließt das Fenster. Für den Pi-Monitor wählt man `--face` (Gesicht) oder `--full` (Kamera und Radar). Die Bedienung per Browser (`--http`) lässt sich mit beiden kombinieren.
+
+Im Leerlauf wird Clanki nach 45 Sekunden müde und schaut beim nächsten Wake-Word kurz überrascht. Die Animationen liegen als vorab gerenderte, indizierte PNG-Kacheln mit 320 × 192 Pixeln und 10 Bildern pro Sekunde vor. Der Player hält bis zu vier Bildbögen im Cache und zeichnet bei einem sichtbaren Bildwechsel neu. Die Bildbögen und Vorschaudateien lassen sich mit `python faces/render.py` und Pillow neu erzeugen.
+
+Die [Hörprobe](sounds/preview.wav) enthält zwölf kurze Robotertöne. Die Gesichtsvorschau, die Simulation und Clanki spielen die Töne bei passenden Gesichtswechseln ab. Beim Aufwecken erklingt der Zuhörton oder nach dem Einschlafen der Überraschungston. Die Töne teilen sich mit ElevenLabs dieselbe PyAudio-Ausgabe und lassen vor und nach jedem Roboterton mindestens eine halbe Sekunde Pause. Wartende Gesichtstöne verfallen beim nächsten Gesichtswechsel. Mit `python sounds/render.py` lassen sich die WAV-Dateien neu erzeugen.
 
 ## ElevenLabs-Agent einrichten
 
