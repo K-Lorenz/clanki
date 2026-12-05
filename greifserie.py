@@ -97,7 +97,7 @@ class Teach:
         import http.server
         import queue
         import threading
-        self.q, self.seq, self.jpg, self.info = queue.Queue(), 0, b"", "Warte auf die erste Runde ..."
+        self.q, self.seq, self.jpg, self.state = queue.Queue(), 0, b"", {"hinweis": "wartet auf die erste Runde …"}
         self.done = threading.Condition()
         ui = self
 
@@ -139,85 +139,149 @@ class Teach:
 
     def page(self):
         import html
-        jog = [("näher zum Arm", -5, 0), ("näher zum Arm 1", -1, 0), ("weiter weg 1", 1, 0), ("weiter weg", 5, 0),
-               ("links (blau)", 0, 5), ("links 1", 0, 1), ("rechts 1", 0, -1), ("rechts (orange)", 0, -5)]
-        b = "".join(f'<a class=b href="/cmd?a=jog&r={r}&l={l}">{t}</a>' for t, r, l in jog)
-        b += '<a class=b href="/cmd?a=jog&z=2">hoch 2</a><a class=b href="/cmd?a=jog&z=-2">runter 2</a>'
-        rate = "".join(f'<a class=b href="/cmd?a=rate&t={html.escape(t)}">{t}</a>' for t in RATINGS)
-        return f"""<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
-<title>Greifen lehren</title><style>body{{font-family:sans-serif;margin:12px;background:#111;color:#eee}}
-img{{max-width:100%;border-radius:6px}}.b{{display:inline-block;margin:3px;padding:10px 12px;background:#333;
-color:#fff;border-radius:6px;text-decoration:none}}.go{{background:#2e7d32}}.no{{background:#8d2b2b}}
-pre{{white-space:pre-wrap}}</style>
-<h3>Greifen lehren</h3><pre>{html.escape(self.info)}</pre><img src="/bild.jpg?{self.seq}">
-<p><b>Arm verschieben</b> (mm, Pfeile im Bild zeigen links/weiter weg)<br>{b}</p>
-<p><b>Lage bewerten</b><br>{rate}</p>
-<form action=/cmd><input type=hidden name=a value=rate><input name=t placeholder="eigene Bewertung" size=30>
-<button>speichern</button></form>
-<p><a class="b go" href="/cmd?a=grip">Zugreifen</a><a class="b no" href="/cmd?a=skip">Überspringen</a>
-<a class="b no" href="/cmd?a=stop">Serie beenden</a></p>"""
+        st = self.state
+        chips = "".join(f'<a class="chip{" on" if t in st.get("bewertungen", []) else ""}" '
+                        f'href="/cmd?a=rate&t={html.escape(t)}">{t}</a>' for t in RATINGS)
+        own = [t for t in st.get("bewertungen", []) if t not in RATINGS]
+        luft = st.get("luft")
+        cards = [("Runde", st.get("runde", "–")),
+                 ("Luft feste Backe", "–" if luft is None else f"{luft:+.1f} mm"),
+                 ("Verschoben", st.get("verschoben", "–")),
+                 ("Höhe", st.get("hoehe", "–"))]
+        cards = "".join(f"<div class=card><small>{a}</small><b>{b}</b></div>" for a, b in cards)
+        waiting = st.get("wartet", False)
+        return f"""<!doctype html><html lang=de><meta charset=utf-8>
+<meta name=viewport content="width=device-width,initial-scale=1"><title>Greifen lehren</title>
+<style>
+:root{{--bg:#101214;--panel:#1a1d21;--line:#2a2f35;--text:#e8eaed;--mut:#9aa0a6;--go:#2e7d32;--warn:#a33}}
+*{{box-sizing:border-box}}body{{margin:0;font:15px/1.4 system-ui,sans-serif;background:var(--bg);color:var(--text)}}
+header{{padding:12px 16px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center}}
+header span{{color:var(--mut)}}main{{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:16px;padding:16px}}
+@media(max-width:900px){{main{{grid-template-columns:1fr}}}}
+.view img{{width:100%;border-radius:10px;display:block;background:#000}}
+.legend{{color:var(--mut);font-size:13px;margin-top:6px}}.dot{{display:inline-block;width:10px;height:10px;
+border-radius:50%;margin:0 4px 0 10px;vertical-align:middle}}
+.panel{{display:flex;flex-direction:column;gap:16px}}section{{background:var(--panel);border-radius:10px;padding:14px}}
+h4{{margin:0 0 10px;font-size:13px;text-transform:uppercase;letter-spacing:.05em;color:var(--mut)}}
+.cards{{display:grid;grid-template-columns:1fr 1fr;gap:8px}}.card{{background:#22262b;border-radius:8px;padding:8px 10px}}
+.card small{{display:block;color:var(--mut);font-size:12px}}.card b{{font-size:16px}}
+.pad{{display:grid;grid-template-columns:repeat(3,56px);grid-template-rows:repeat(3,56px);gap:6px;justify-content:center}}
+.pad a,.btn{{display:flex;align-items:center;justify-content:center;background:#2a2f35;color:var(--text);
+text-decoration:none;border-radius:8px;font-size:20px;user-select:none}}.pad a:active{{background:#3a414a}}
+.row{{display:flex;gap:6px;justify-content:center;margin-top:10px;flex-wrap:wrap}}
+.row a,.row button{{padding:8px 12px;font-size:14px;border-radius:8px;border:0;background:#2a2f35;color:var(--text);
+text-decoration:none;cursor:pointer}}.row .sel{{background:#3d6fb6}}
+.chip{{display:inline-block;margin:3px;padding:6px 10px;border-radius:999px;background:#2a2f35;color:var(--text);
+text-decoration:none;font-size:13px}}.chip.on{{background:#3d6fb6}}
+form{{display:flex;gap:6px;margin-top:8px}}input{{flex:1;padding:8px;border-radius:8px;border:1px solid var(--line);
+background:#22262b;color:var(--text)}}
+.go{{background:var(--go)!important;font-size:17px!important;padding:12px!important;flex:1}}
+.quiet{{color:var(--mut)!important;background:none!important;font-size:13px!important}}
+.status{{color:var(--mut)}}
+</style>
+<header><b>Greifen lehren</b><span>{html.escape(st.get("hinweis", ""))}</span></header>
+<main><div class=view><img src="/bild.jpg?{self.seq}" alt="Greifer vor dem Zugreifen">
+<div class=legend><span class=dot style="background:#e33"></span>Ziel (angelernter Griffpunkt)
+<span class=dot style="background:#0dd"></span>Arm laut Rückmeldung<span class=dot style="background:#2b2"></span>erkannte Ratsche</div>
+</div>
+<div class=panel>
+<section><div class=cards>{cards}</div></section>
+<section><div class=row style="margin:0">{'<a class=go href="/cmd?a=grip">Zugreifen</a><a href="/cmd?a=skip">Überspringen</a>'
+ if waiting else '<span class=status>Arm fährt / wartet auf die nächste Runde …</span>'}</div>
+<div class=row><a class=quiet href="/cmd?a=stop">Serie beenden</a></div></section>
+<section><h4>Arm bewegen <small style="text-transform:none">(wie im Bild, Pfeiltasten gehen auch)</small></h4>
+<div class=pad><span></span><a data-d="0,-1">↑</a><span></span><a data-d="-1,0">←</a><span></span><a data-d="1,0">→</a>
+<span></span><a data-d="0,1">↓</a><span></span></div>
+<div class=row id=steps><a data-s=1>1 mm</a><a data-s=2>2 mm</a><a data-s=5>5 mm</a></div>
+<div class=row><a href="/cmd?a=jog&z=2">Höhe +2</a><a href="/cmd?a=jog&z=-2">Höhe −2</a></div></section>
+<section><h4>Lage bewerten</h4>{chips}
+{"".join(f'<span class="chip on">{html.escape(t)}</span>' for t in own)}
+<form action=/cmd><input type=hidden name=a value=rate><input name=t placeholder="Notiz, z. B. Backe 3 mm zu weit links">
+<button class=btn style="padding:0 12px">+</button></form></section>
+</div></main>
+<script>
+const s=()=>localStorage.getItem('step')||'2';
+function mark(){{document.querySelectorAll('#steps a').forEach(a=>a.classList.toggle('sel',a.dataset.s==s()))}}
+document.querySelectorAll('#steps a').forEach(a=>a.onclick=()=>{{localStorage.setItem('step',a.dataset.s);mark()}});
+mark();
+const jog=d=>location='/cmd?a=jog&d='+d+'&s='+s();
+document.querySelectorAll('.pad a').forEach(a=>a.onclick=()=>jog(a.dataset.d));
+const K={{ArrowUp:'0,-1',ArrowDown:'0,1',ArrowLeft:'-1,0',ArrowRight:'1,0'}};
+document.onkeydown=e=>{{if(e.target.tagName!='INPUT'&&K[e.key]){{e.preventDefault();jog(K[e.key])}}}};
+{'' if waiting else 'setTimeout(()=>location.reload(),2000);'}
+</script></html>"""
 
-    def show(self, frame, info):
+    def show(self, frame, **state):
         import cv2
         self.jpg = cv2.imencode(".jpg", frame)[1].tobytes()
-        self.info = info
+        self.state = state
         with self.done:
             self.seq += 1
             self.done.notify_all()
 
     def pause(self, arm, grab, H, d, g, cmd, z, out, k):
         """Arm steht unten, Greifer offen. Warten auf den Menschen. -> (aktion, verschiebung [längs, quer, z] mm,
-        bewertungen, letzte Armposition). aktion: grip / skip / stop."""
+        bewertungen, letzte Armposition, Luft am Anfang, Luft am Ende). aktion: grip / skip / stop.
+        Verschoben wird in Bildrichtung (Steuerkreuz wie im Bild), gespeichert längs/quer zur Armrichtung."""
         import cv2
         import roarm
         import vision
         u = g / np.linalg.norm(g)
         left = np.array([-u[1], u[0]])
         delta, ratings, n = np.zeros(3), [], 0
+        Hi = np.linalg.inv(H)
 
-        def snap(note=""):
+        def px(mm):
+            return tuple(float(v) for v in cv2.perspectiveTransform(np.float32([[np.asarray(mm) / 1000]]), Hi)[0, 0])
+
+        def target():
+            return np.array(cmd) + delta[0] * u + delta[1] * left
+
+        def snap(note):
             nonlocal n
             p, _ = arm.settle()
             gap = vision.jaw_gap(H, d["poly"], (p[0] / 1000, p[1] / 1000)) if p else None
             img = fresh(grab)
             cv2.imwrite(f"{out}/r{k:02d}-lehren-{n:02d}.jpg", img)
             n += 1
-            Hi = np.linalg.inv(H)
-
-            def px(mm):
-                return tuple(int(v) for v in cv2.perspectiveTransform(np.float32([[mm / 1000]]), Hi)[0, 0])
-            cv2.polylines(img, [np.int32(d["poly"]).reshape(-1, 1, 2)], True, (0, 200, 0), 1)
-            cv2.circle(img, px(g), 5, (0, 0, 255), -1)  # Ziel
+            cv2.polylines(img, [np.int32(d["poly"]).reshape(-1, 1, 2)], True, (40, 180, 40), 1)
+            cv2.circle(img, tuple(map(int, px(g))), 5, (40, 40, 230), -1)
             if p:
-                cv2.drawMarker(img, px(np.array(p[:2])), (255, 255, 0), cv2.MARKER_CROSS, 18, 2)  # Arm laut Rückmeldung
-            cv2.arrowedLine(img, px(g), px(g + 25 * left), (255, 120, 0), 3, tipLength=0.3)   # links = blau
-            cv2.arrowedLine(img, px(g), px(g - 25 * left), (0, 140, 255), 3, tipLength=0.3)   # rechts = orange
-            cv2.arrowedLine(img, px(g), px(g + 25 * u), (255, 255, 255), 2, tipLength=0.3)    # weiter weg = weiß
-            x, y = px(g)
-            crop = img[max(0, y - 160):y + 160, max(0, x - 220):x + 220]
-            self.show(cv2.resize(crop, None, fx=2, fy=2), (
-                f"Runde {k}  {note}\n"
-                f"Verschoben: längs {delta[0]:+.0f} mm, quer {delta[1]:+.0f} mm (links +), Höhe {delta[2]:+.0f} mm\n"
-                f"Messung feste Backe <-> Ratsche: {'-' if gap is None else f'{gap * 1000:+.1f} mm'}\n"
-                f"Arm laut Rückmeldung: {p and tuple(round(v) for v in p)}   Bewertungen: {', '.join(ratings) or '-'}\n"
-                "Rot = Ziel (angelernter Griffpunkt), türkis = Arm laut Rückmeldung, grün = erkannte Ratsche"))
+                cv2.drawMarker(img, tuple(map(int, px(p[:2]))), (220, 220, 0), cv2.MARKER_CROSS, 18, 2)
+            x, y = map(int, px(g))
+            crop = img[max(0, y - 150):y + 150, max(0, x - 200):x + 200]
+            self.show(cv2.resize(crop, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC), wartet=True, runde=k,
+                      hinweis=note, luft=None if gap is None else gap * 1000, bewertungen=ratings,
+                      verschoben=f"{delta[0]:+.0f} längs · {delta[1]:+.0f} quer",
+                      hoehe=f"{delta[2]:+.0f} mm")
             return p, gap
 
-        p, gap = snap("wartet auf dich")
+        p, gap = snap("Arm wartet – Lage prüfen, verschieben, bewerten")
         first_gap = gap
         while True:
             c = self.q.get()
             a = c.get("a")
             if a == "jog":
-                delta += [float(c.get("r", 0)), float(c.get("l", 0)), float(c.get("z", 0))]
-                x, y = np.array(cmd) + delta[0] * u + delta[1] * left
-                arm.move(x, y, z + delta[2], spd=roarm.SPEED_DOWN)
+                if "d" in c:  # Bildrichtung -> Armrichtung: 20 px in die Richtung, per Einmessung in mm umrechnen
+                    dx, dy = map(float, c["d"].split(","))
+                    t0 = target()
+                    q = np.array(px(t0)) + 20 * np.array([dx, dy])
+                    t1 = np.array(cv2.perspectiveTransform(np.float32([[q]]), H)[0, 0]) * 1000
+                    step = (t1 - t0) / np.linalg.norm(t1 - t0) * float(c.get("s", 2))
+                    delta[:2] += [step @ u, step @ left]
+                delta[2] += float(c.get("z", 0))
+                arm.move(*target(), z + delta[2], spd=roarm.SPEED_DOWN)
                 p, gap = snap("verschoben")
             elif a == "rate":
-                ratings.append(c.get("t", ""))
+                t = c.get("t", "").strip()
+                if t in ratings:
+                    ratings.remove(t)  # nochmal tippen = abwählen
+                elif t:
+                    ratings.append(t)
                 p, gap = snap("bewertet")
             elif a in ("grip", "skip", "stop"):
-                self.show(fresh(grab), {"grip": "greift zu ...", "skip": "übersprungen", "stop": "Serie endet"}[a])
+                self.show(fresh(grab), wartet=False, runde=k, bewertungen=ratings,
+                          hinweis={"grip": "greift zu …", "skip": "übersprungen", "stop": "Serie endet"}[a])
                 return a, delta.round(1).tolist(), ratings, p, first_gap, gap
 
 
@@ -538,13 +602,14 @@ def selftest():
         t = threading.Thread(target=lambda: res.update(r=ui.pause(arm, lambda: frame, np.diag([1e-3, 1e-3, 1.0]), d,
                                                                    np.array([300.0, 0.0]), (300.0, 8.0), 0.0, out, 1)))
         t.start()
-        for q in ("a=jog&l=-5", "a=jog&r=1", "a=rate&t=gut", "a=grip"):
+        for q in ("a=jog&d=1,0&s=5", "a=jog&d=0,1&s=1", "a=rate&t=gut", "a=grip"):
             urllib.request.urlopen(f"http://127.0.0.1:18081/cmd?{q}", timeout=20).read()
         t.join(5)
         assert len(os.listdir(out)) == 4, os.listdir(out)  # je Schritt ein Bild (Anfang, 2x verschoben, bewertet)
     action, moved, ratings, pos, gap0, gap = res["r"]
-    assert action == "grip" and moved == [1.0, -5.0, 0.0] and ratings == ["gut"], res
-    assert pos[:2] == (301.0, -2.0), pos  # rechts = Richtung -y, weiter weg = +x (bei y = 0), Fake bleibt 5 mm zurück
+    # Bild (1 px = 1 mm, x = Arm-x): rechts im Bild = +x = weiter weg, runter im Bild = +y = links vom Arm
+    assert action == "grip" and moved == [5.0, 1.0, 0.0] and ratings == ["gut"], res
+    assert np.allclose(pos[:2], (305.0, 4.0)), pos  # Fake bleibt 5 mm in -y hinter dem Befehl
     assert b"Greifen lehren" in urllib.request.urlopen("http://127.0.0.1:18081/", timeout=5).read()
     print("ok")
 
