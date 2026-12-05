@@ -2,7 +2,9 @@
 
   uv run run.py            Befehle tippen: bring <werkzeug> | come | table <höhe> | release | stop | see | quit
   uv run run.py --voice    Sprache (Wake-Word bzw. Enter = reden)
-  --http [PORT]            Stream + Knöpfe im Browser (Standard 8080), --full Vollbild am Pi-Monitor
+  --http [PORT]            Stream + Knöpfe im Browser (Standard 8080)
+  --full                  Kamera und Radar im Vollbild am Pi-Monitor
+  --face                  Clankis Gesicht im Vollbild (Leertaste: reden, Escape: beenden)
 """
 import os
 import sys
@@ -27,10 +29,16 @@ def command(brain, line):
         "stop": brain.stop,
         "see": brain.describe,
     }
-    return actions[cmd]() if cmd in actions else f"Befehle: {', '.join(actions)}, quit. Werkzeuge: {', '.join(TOOLS)}"
+    if cmd in actions:
+        return actions[cmd]()
+    if cmd and cmd != "help":
+        brain.show_confusion()
+    return f"Befehle: {', '.join(actions)}, quit. Werkzeuge: {', '.join(TOOLS)}"
 
 
 def main():
+    if "--face" in sys.argv and "--full" in sys.argv:
+        raise SystemExit("Für den Monitor entweder --face (Gesicht) oder --full (Diagnose) wählen.")
     robot = RealRobot()
     voice = None
 
@@ -84,15 +92,52 @@ def main():
         except cv2.error as e:  # kein Monitor/Desktop: ohne Vollbild weiter, Stream und Sprache laufen trotzdem
             print(f"Kein Bildschirm, ohne Vollbild weiter: {e}", flush=True)
             full = False
+    face = None
+    if "--face" in sys.argv:
+        import pygame
+        from face_display import FacePlayer, open_face_screen
+
+        try:
+            player = FacePlayer()
+            screen = open_face_screen(player, full=True)
+            if pygame.display.get_driver() == "offscreen":
+                raise pygame.error("Kein Monitor für SDL gefunden")
+            face = player
+        except pygame.error as e:
+            pygame.display.quit()
+            print(f"Kein Bildschirm, ohne Gesicht weiter: {e}", flush=True)
     n = 0
-    while True:
-        brain.tick(TICK)
-        n += 1
-        if full and n % 4 == 0:  # Bildschirm mit 5 Hz reicht
-            cv2.imshow("Clanki", compose(robot))
-            cv2.waitKey(1)
-        else:
-            time.sleep(TICK)
+    try:
+        while True:
+            started = time.monotonic()
+            brain.tick(TICK)
+            n += 1
+            if face:
+                refresh = False
+                for event in pygame.event.get():
+                    if event.type == pygame.QUIT:
+                        return
+                    if event.type == pygame.WINDOWEXPOSED:
+                        refresh = True
+                    if event.type == pygame.KEYDOWN:
+                        if event.key == pygame.K_ESCAPE:
+                            return
+                        if event.key == pygame.K_SPACE and voice:
+                            voice.wake()
+                if face.draw(screen, brain.face, force=refresh):
+                    pygame.display.flip()
+                time.sleep(max(0.0, TICK - (time.monotonic() - started)))
+            elif full and n % 4 == 0:  # Bildschirm mit 5 Hz reicht
+                cv2.imshow("Clanki", compose(robot))
+                cv2.waitKey(1)
+            else:
+                time.sleep(TICK)
+    finally:
+        if face:
+            try:
+                robot.stop()
+            finally:
+                pygame.display.quit()
 
 
 if __name__ == "__main__":

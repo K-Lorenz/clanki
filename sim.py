@@ -11,6 +11,7 @@ import threading
 import pygame
 
 from brain import Brain
+from face_display import FacePlayer
 from robot import TOOLS, FakeRobot
 
 S = 100  # Pixel pro Meter
@@ -42,6 +43,8 @@ def main():
     room_w, room_h = int(robot.ROOM[0] * S), int(robot.ROOM[1] * S)
     screen = pygame.display.set_mode((room_w + 320, room_h + 30))
     pygame.display.set_caption("Clanki Sim")
+    face = FacePlayer()
+    face_box = pygame.Rect(room_w + 10, 10, 300, 180)
     font = pygame.font.SysFont("monospace", 14)
     clock = pygame.time.Clock()
     to_px = lambda x, y: (int(x * S), int(room_h - y * S))
@@ -101,28 +104,35 @@ def main():
                          to_px(robot.x + 0.4 * math.cos(robot.th), robot.y + 0.4 * math.sin(robot.th)), 3)
 
         # --- Seitenleiste ---
-        x0 = room_w + 10
-        lines = [f"Zustand: {brain.state}", f"Person gesehen: {'ja' if seen else 'nein'}",
+        face.draw(screen, brain.face, face_box, force=True)
+        x0 = face_box.x
+        lines = [f"{brain.state} · Person: {'ja' if seen else 'nein'}",
                  f"Tisch: {robot.level}", f"Arm: {robot.arm} {robot.holding or ''}",
-                 f"v={robot.v:.2f} m/s  w={robot.w:.2f}", "", "Tisch (Draufsicht):"]
+                 f"v={robot.v:.2f} m/s  w={robot.w:.2f}", "Tisch (Draufsicht):"]
+        details_y = face_box.bottom + 12
         for i, text in enumerate(lines):
-            screen.blit(font.render(text, True, (220, 220, 220)), (x0, 10 + i * 18))
-        log_y = 310
+            screen.blit(font.render(text, True, (220, 220, 220)), (x0, details_y + i * 18))
+        table_y = details_y + len(lines) * 18
         if cam["frame"] is not None:  # echtes Kamerabild statt Schema
             f = cam["frame"]
             img = pygame.image.frombuffer(f[..., ::-1].tobytes(), (f.shape[1], f.shape[0]), "RGB")
-            screen.blit(pygame.transform.smoothscale(img, (300, 225)), (x0, 145))
-            screen.blit(font.render(", ".join(robot.tools()) or "keine Werkzeuge", True, (220, 220, 220)), (x0, 375))
-            log_y = 400
+            camera_box = pygame.Rect(x0, table_y, 300, 170)
+            view = img.get_rect().fit(camera_box)
+            screen.blit(pygame.transform.smoothscale(img, view.size), view)
+            tools = ", ".join(robot.tools()) or "keine Werkzeuge"
+            screen.blit(font.render(tools, True, (220, 220, 220)), (x0, camera_box.bottom + 4))
+            log_y = camera_box.bottom + 28
         else:
-            table = pygame.Rect(x0, 145, 300, 150)
+            table = pygame.Rect(x0, table_y, 300, 150)
             pygame.draw.rect(screen, (60, 50, 40), table)
+            log_y = table.bottom + 12
             pygame.draw.circle(screen, (150, 150, 150), (x0 + 10, table.centery), 8)  # Arm-Basis
             for i, (name, (tx, ty)) in enumerate(robot.tools().items()):
                 p = (x0 + 10 + int(tx * 600), table.centery - int(ty * 600))
                 pygame.draw.circle(screen, (200, 120, 60), p, 6)
                 screen.blit(font.render(f"{TOOLS.index(name) + 1}", True, (255, 255, 255)), (p[0] + 8, p[1] - 8))
-        for i, text in enumerate(log[-(room_h - log_y) // 18:]):
+        log_rows = (room_h - log_y) // 18
+        for i, text in enumerate(log[-log_rows:]):
             screen.blit(font.render(text[:38], True, (180, 200, 180)), (x0, log_y + i * 18))
         screen.blit(font.render(KEYS, True, (150, 150, 150)), (8, room_h + 8))
         pygame.display.flip()

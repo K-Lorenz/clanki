@@ -1,0 +1,240 @@
+import json
+import unittest
+from hashlib import sha256
+from pathlib import Path
+
+import pygame
+
+from brain import Brain, FACE_SLEEP_AFTER
+from face_display import FacePlayer
+from robot import FakeRobot
+
+
+ASSETS = Path(__file__).resolve().parents[1] / "faces"
+MOVEMENTS = {
+    "searching", "forward", "reverse", "turn_left", "turn_right", "stopped",
+    "raising_grab", "raising_handover", "lowering", "picking", "offering", "releasing",
+}
+EMOTIONS = {
+    "idle", "listening", "speaking", "holding", "happy", "curious", "excited",
+    "surprised", "confused", "worried", "disappointed", "sleepy",
+}
+
+
+class BrainFaceTests(unittest.TestCase):
+    def setUp(self):
+        self.now = 0.0
+        self.robot = FakeRobot(clock=lambda: self.now)
+        self.brain = Brain(self.robot, say=lambda _: None, clock=lambda: self.now)
+
+    def advance(self, seconds, until=None):
+        faces = set()
+        for _ in range(round(seconds / 0.05)):
+            self.now += 0.05
+            self.brain.tick(0.05)
+            self.robot.step(0.05)
+            face = self.brain.face
+            self.assertIn(face, MOVEMENTS | EMOTIONS)
+            faces.add(face)
+            if face == until:
+                break
+        return faces
+
+    def test_delivery_distinguishes_each_actuator_phase(self):
+        self.assertEqual(self.brain.face, "idle")
+        self.brain.bring("pliers")
+        driving = self.advance(0.5)
+        self.assertTrue(driving & {"forward", "turn_left", "turn_right"}, driving)
+        self.assertEqual(self.robot.arm, "home", "Clanki drives to the person before picking")
+        delivery = self.advance(90, until="holding")
+
+        self.assertTrue(
+            {"raising_grab", "picking", "raising_handover", "offering", "holding"}.issubset(delivery),
+            delivery,
+        )
+        self.assertEqual(self.robot.holding, "pliers")
+        self.brain.release()
+        self.advance(0.25)
+        self.assertEqual(self.brain.face, "holding")
+        self.assertEqual(self.robot.holding, "pliers")
+        release = self.advance(8, until="idle")
+        self.assertTrue({"releasing", "lowering", "happy", "idle"}.issubset(release), release)
+        self.assertIsNone(self.robot.holding)
+
+    def test_manual_lift_targets_get_faces_outside_delivery(self):
+        for level, face in (("grab", "raising_grab"), ("handover", "raising_handover"),
+                            ("low", "lowering")):
+            with self.subTest(level=level):
+                self.brain.set_table(level)
+                self.advance(0.05)
+                self.assertEqual(self.brain.face, face)
+                self.advance(2.2)
+                self.assertEqual(self.brain.face, "idle")
+
+    def test_steering_faces_follow_the_direction_of_the_robot(self):
+        for y, face in ((3.0, "forward"), (4.0, "turn_left"), (2.0, "turn_right")):
+            with self.subTest(face=face):
+                self.robot.x, self.robot.y, self.robot.th = 4.0, 3.0, 0.0
+                self.robot.person_pos = [6.0, y]
+                self.robot.obstacles = []
+                self.brain.come()
+                self.advance(0.1)
+                self.assertEqual(self.brain.face, face)
+
+    def test_faces_follow_manual_drive_commands(self):
+        for speeds, face in (((0.2, 0), "forward"), ((-0.2, 0), "reverse"),
+                             ((0, 0.6), "turn_left"), ((0, -0.6), "turn_right"),
+                             ((0, 0), "idle")):
+            with self.subTest(face=face):
+                # The browser steering panel calls Robot.drive directly.
+                self.robot.drive(*speeds)
+                self.advance(0.05)
+                self.assertEqual(self.brain.face, face)
+
+    def test_stop_overrides_motion_immediately_and_expires(self):
+        self.robot.person_pos = [1.0, 5.0]
+        self.brain.come()
+        self.advance(0.05)
+        self.assertEqual(self.brain.face, "searching")
+        self.brain.stop()
+        self.assertEqual(self.brain.face, "stopped")
+        self.assertEqual((self.robot.v, self.robot.w), (0, 0))
+        self.advance(2)
+        self.assertEqual(self.brain.face, "idle")
+
+    def test_lost_person_worry_is_followed_by_searching_again(self):
+        self.robot.person_pos = [3.0, 1.0]
+        self.brain.come()
+        self.advance(0.1)
+        self.assertEqual(self.brain.face, "forward")
+
+        self.robot.person_pos = [30.0, 30.0]
+        self.advance(0.5)
+        self.assertEqual(self.brain.face, "worried")
+        self.assertIn("searching", self.advance(4.5, until="searching"))
+
+    def test_stalled_delivery_shows_worry_until_person_approaches(self):
+        self.robot.drive = lambda _v, _w: None
+        self.robot.person_pos = [4.0, 1.0]
+        self.brain.bring("pliers")
+        self.assertIn("worried", self.advance(8, until="worried"))
+        self.assertEqual(self.brain.state, "DRIVE")
+        self.assertIsNone(self.robot.holding)
+
+        self.robot.person_pos = [1.65, 1.0]
+        self.assertIn("raising_grab", self.advance(1, until="raising_grab"))
+
+    def test_dropped_tool_triggers_surprise_and_regrip(self):
+        self.robot.person_pos = [1.65, 1.0]
+        self.brain.bring("pliers")
+        self.assertIn("raising_handover", self.advance(8, until="raising_handover"))
+        self.robot.on_table["pliers"] = (0.2, 0.0)
+        self.robot.dropped = True
+
+        self.assertIn("surprised", self.advance(0.5))
+        self.assertIn("picking", self.advance(8, until="picking"))
+        self.assertEqual(self.robot.holding, "pliers")
+
+    def test_outcome_reactions_return_to_idle(self):
+        self.brain.bring("hammer")
+        self.assertEqual(self.brain.face, "confused")
+        self.advance(5)
+        self.assertEqual(self.brain.face, "idle")
+
+        self.robot.person_pos = [30.0, 30.0]
+        self.brain.come()
+        self.assertIn("disappointed", self.advance(20, until="disappointed"))
+        self.advance(5)
+        self.assertEqual(self.brain.face, "idle")
+
+        self.robot.th = 0.0
+        self.robot.person_pos = [self.robot.x + 0.65, self.robot.y]
+        self.brain.come()
+        self.assertIn("excited", self.advance(1, until="excited"))
+        self.advance(5)
+        self.assertEqual(self.brain.face, "idle")
+
+    def test_idle_sleep_wake_and_look_reactions(self):
+        self.brain.describe()
+        self.assertEqual(self.brain.face, "curious")
+        self.advance(FACE_SLEEP_AFTER + 0.1)
+        self.assertEqual(self.brain.face, "sleepy")
+
+        self.brain.set_listening(True)
+        self.assertEqual(self.brain.face, "surprised")
+        self.advance(1)
+        self.assertEqual(self.brain.face, "listening")
+        self.brain.set_listening(False)
+        self.assertEqual(self.brain.face, "idle")
+
+    def test_voice_reactions_yield_to_motion_and_expire(self):
+        self.brain.set_listening(True)
+        self.assertEqual(self.brain.face, "listening")
+        self.brain.speak_audio(0.5)
+        self.assertEqual(self.brain.face, "speaking")
+        self.advance(0.55)
+        self.assertEqual(self.brain.face, "listening")
+
+        self.brain.set_table("grab")
+        self.advance(0.05)
+        self.brain.speak_audio(0.5)
+        self.assertEqual(self.brain.face, "raising_grab")
+        self.advance(2.2)
+        self.assertEqual(self.brain.face, "listening")
+        self.brain.set_listening(False)
+        self.assertEqual(self.brain.face, "idle")
+
+
+class FaceAssetTests(unittest.TestCase):
+    def test_every_clip_has_a_distinct_playable_atlas(self):
+        manifest = json.loads((ASSETS / "manifest.json").read_text(encoding="utf-8"))
+        width, height = manifest["size"]
+        columns = manifest["columns"]
+        clips = manifest["clips"]
+        self.assertEqual((width, height), (320, 192))
+        self.assertEqual(manifest["fps"], 10)
+        self.assertEqual(set(clips), MOVEMENTS | EMOTIONS)
+
+        sequences = set()
+        for clip_id, clip in clips.items():
+            with self.subTest(clip=clip_id):
+                self.assertTrue(clip["label"].strip())
+                self.assertEqual(clip["group"], "movement" if clip_id in MOVEMENTS else "emotion")
+                atlas = pygame.image.load(str(ASSETS / f"{clip_id}.png"))
+                self.assertEqual(atlas.get_width(), columns * width)
+                self.assertEqual(atlas.get_height() % height, 0)
+                frames = {}
+                for index in set(clip["frames"]):
+                    row, column = divmod(index, columns)
+                    frame = atlas.subsurface((column * width, row * height, width, height))
+                    frames[index] = sha256(pygame.image.tobytes(frame, "RGB")).digest()
+                sequence = tuple(frames[index] for index in clip["frames"])
+                self.assertGreater(len(set(sequence)), 1, "animation has only one visible frame")
+                self.assertNotIn(sequence, sequences, "animation already belongs to another clip")
+                sequences.add(sequence)
+
+    def test_player_loops_sequences_and_restarts_at_clip_changes(self):
+        manifest = json.loads((ASSETS / "manifest.json").read_text(encoding="utf-8"))
+        player = FacePlayer()
+        idle = manifest["clips"]["idle"]["frames"]
+        searching = manifest["clips"]["searching"]["frames"]
+
+        self.assertEqual(player.frame_at("idle", now=0), ("idle", idle[0]))
+        for offset, frame in enumerate(idle * 2):
+            self.assertEqual(player.frame_at("idle", now=(offset + 0.25) / player.fps),
+                             ("idle", frame))
+        self.assertEqual(player.frame_at("searching", now=10), ("searching", searching[0]))
+        self.assertEqual(player.frame_at("idle", now=20), ("idle", idle[0]))
+
+    def test_player_only_repaints_static_tiles_when_requested(self):
+        player = FacePlayer()
+        target = pygame.Surface(tuple(2 * side for side in player.size))
+
+        self.assertTrue(player.draw(target, "idle", now=0))
+        self.assertFalse(player.draw(target, "idle", now=0))
+        self.assertTrue(player.draw(target, "idle", now=0, force=True))
+        self.assertTrue(player.draw(target, "searching", now=0))
+
+
+if __name__ == "__main__":
+    unittest.main()
