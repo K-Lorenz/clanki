@@ -84,6 +84,7 @@ def summary(rows):
 
 
 TEACH_PORT = 8081
+JOG_LIFT = 15.0  # mm: bei jedem Verschieben so weit anheben und neu absenken
 RATINGS = ["gut", "feste Backe zu weit weg", "feste Backe auf dem Werkzeug", "zu weit Richtung Kopf",
            "zu weit Richtung Griffende", "zu hoch", "zu tief"]
 
@@ -270,6 +271,9 @@ document.onkeydown=e=>{{if(e.target.tagName!='INPUT'&&K[e.key]){{e.preventDefaul
                     step = (t1 - t0) / np.linalg.norm(t1 - t0) * float(c.get("s", 2))
                     delta[:2] += [step @ u, step @ left]
                 delta[2] += float(c.get("z", 0))
+                # kurz hoch und von oben neu absenken: kleine Schritte unten unter Last verschluckt das Servo-Spiel
+                # (1-2 mm kamen nicht an), und so steht er wie beim echten Greifen (immer von oben angefahren)
+                arm.move(*target(), z + delta[2] + JOG_LIFT)
                 arm.move(*target(), z + delta[2], spd=roarm.SPEED_DOWN)
                 p, gap = snap("verschoben")
             elif a == "rate":
