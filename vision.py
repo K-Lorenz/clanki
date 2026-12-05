@@ -207,10 +207,11 @@ class Vision:
         best = {}
         for d in sorted(dets, key=lambda d: d["conf"]):
             if d["name"] not in ("person", "unknown"):
-                best[d["name"]] = d["center"]
+                best[d["name"]] = d
         if self.H is None:
             return {}
-        return {n: to_table(self.H, c) for n, c in best.items()}
+        return {n: fixed_grasp(self.H, d["poly"], FIXED_GRASP_MM[n]) if n in FIXED_GRASP_MM
+                else to_table(self.H, d["center"]) for n, d in best.items()}
 
     @staticmethod
     def person(dets, shape, dist=None):
@@ -280,6 +281,70 @@ def grasp_check(H, poly, center, angle):
     while hi < 300 and inside[hi + 1]:
         hi += 1
     return "wide" if hi - lo > GRIP_MAX_MM else None
+
+
+HEAD_SHARE = 0.25   # Anteil der Länge an jedem Ende, aus dem die Breite verglichen wird (Ratschenkopf ist breiter)
+# Kalibrierknopf: feste Griffstelle in mm vom Kopfende (aus den Lehr-Runden 05.12.: Konrad schob im Mittel auf
+# 120,5 ± 5 mm; der angelernte Punkt sprang zwischen 91 und 116 mm). Werkzeuge ohne Eintrag: angelernter Punkt.
+FIXED_GRASP_MM = {"ratchet": 121.0}
+
+
+def tool_frame(pts_mm):
+    """Werkzeugumriss (N x 2, mm im Arm-System) -> (Kopfende, Längsachse zum Griff hin, Querachse).
+    Kopf = das breitere Ende (Ratschenkopf vs. Griff)."""
+    p = np.asarray(pts_mm, float)
+    c = p.mean(0)
+    u = np.linalg.eigh(np.cov((p - c).T))[1][:, -1]
+    n = np.array([-u[1], u[0]])
+    a, b = (p - c) @ u, (p - c) @ n
+    lo, hi = a.min(), a.max()
+    k = HEAD_SHARE * (hi - lo)
+    w_lo, w_hi = np.ptp(b[a < lo + k]), np.ptp(b[a > hi - k])
+    if w_hi > w_lo:  # Kopf auf der +u-Seite: umdrehen, damit u immer vom Kopf zum Griff zeigt
+        u, n, lo = -u, -n, -hi
+    return c + lo * u, u, n
+
+
+def fixed_grasp(H, poly, mm_from_head):
+    """Feste Griffstelle: mm_from_head entlang der Längsachse ab dem Kopfende -> (x, y) in m im Arm-System."""
+    mm = cv2.perspectiveTransform(np.float32(poly).reshape(-1, 1, 2), H).reshape(-1, 2) * 1000
+    head, u, _ = tool_frame(mm)
+    return tuple(float(v) for v in (head + mm_from_head * u) / 1000)
+
+
+PUSH_IN = 0.015    # m: so weit vom Werkzeugende nach innen ansetzen (ganz außen rutscht der Greifer vorbei)
+PUSH_CLEAR = 0.025  # m: Greifermitte so weit neben der Werkzeugkante absetzen (halbe Backenbreite + Luft)
+PUSH_JAW = 0.012    # m: halbe Dicke des geschlossenen Greifers (Kalibrierknopf)
+PUSH_GAIN = 1.2     # Kalibrierknopf: Schubweg = Bogen am Ende × GAIN (dreht sich um einen Punkt nahe der Mitte)
+PUSH_MAX = 0.06     # m: höchstens so weit auf einmal schubsen
+REACH_M = (0.13, 0.42)  # m: Reichweite des Arms auf dem Tisch
+
+
+def push_plan(H, poly, angle_px, center_px):
+    """Werkzeug liegt zu schräg zur Armrichtung: ein Ende quer zur Längsachse schubsen, damit es sich zur Armrichtung
+    dreht. -> (start, ende) in m im Arm-System (Greifermitte zieht dazwischen über den Tisch) oder None."""
+    p = np.array(to_table(H, center_px))
+    q = np.array(to_table(H, (center_px[0] + 10 * math.cos(angle_px), center_px[1] + 10 * math.sin(angle_px))))
+    a = (q - p) / np.linalg.norm(q - p)
+    delta = math.remainder(math.atan2(a[1], a[0]) - math.atan2(p[1], p[0]), math.pi)  # Schräglage, ±90°
+    mm = cv2.perspectiveTransform(np.float32(poly).reshape(-1, 1, 2), H).reshape(-1, 2).astype(float)
+    c = mm.mean(0)
+    n = np.array([-a[1], a[0]])
+    along, across = (mm - c) @ a, (mm - c) @ n
+    # das weiter vom Schwerpunkt entfernte Ende: längerer Hebel, und der Schwerpunkt dreht kaum mit
+    s = along.min() if -along.min() > along.max() else along.max()
+    s -= math.copysign(PUSH_IN, s)
+    end = c + s * a
+    half = float(np.abs(across[np.abs(along - s) < 0.01]).max(initial=0.01))
+    # Ende bewegt sich bei Drehung um dtheta um dtheta*s quer: dtheta = -delta
+    d = -delta * s
+    way = min(abs(d) * PUSH_GAIN, PUSH_MAX)
+    direction = math.copysign(1.0, d) * n
+    start = end - direction * (half + PUSH_CLEAR)
+    stop = end + direction * (way - half - PUSH_JAW)  # Greifer schiebt die Kante, nicht die Mitte
+    if not all(REACH_M[0] <= np.linalg.norm(x) <= REACH_M[1] for x in (start, stop)):
+        return None
+    return tuple(map(float, start)), tuple(map(float, stop))
 
 
 GRIP_DIFF = 35      # Graustufen: so viel Unterschied zum Bild vor dem Griff = Arm
@@ -536,6 +601,26 @@ def selftest():
     assert grasp_check(H1, stick, (300, 0), math.pi / 2) == "skew"  # quer zum Arm
     block = [(270, -40), (330, -40), (330, 40), (270, 40)]  # 80 mm breit
     assert grasp_check(H1, block, (300, 0), 0.0) == "wide"
+    # feste Griffstelle: Ratsche (Kopf breiter) liegt quer -> Punkt 121 mm vom Kopfende auf der Achse, Kopf links
+    rat = [(100, -15), (130, -15), (130, -6), (240, -6), (240, 6), (130, 6), (130, 15), (100, 15)]
+    x, y = fixed_grasp(H1, rat, FIXED_GRASP_MM["ratchet"])
+    assert abs(x - 0.221) < 0.002 and abs(y) < 0.002, (x, y)
+    x, y = fixed_grasp(H1, [(340 - a, b) for a, b in rat], FIXED_GRASP_MM["ratchet"])  # gespiegelt: Kopf rechts
+    assert abs(x - 0.119) < 0.002, x
+    # Schubsen: Stab 140 x 20 mm um (250, 0), 50° schräg zur Armrichtung -> ein Ende so schubsen, dass er sich
+    # zur Armrichtung dreht; gerader Stab braucht keins
+    for skew in (math.radians(50), math.radians(-50), math.radians(130)):
+        a = np.array([math.cos(skew), math.sin(skew)])
+        n = np.array([-a[1], a[0]])
+        bar = [tuple(np.array([250, 0]) + s * 70 * a + t * 10 * n) for s, t in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+        start, stop = push_plan(H1, bar, skew, (250, 0))
+        d = np.subtract(stop, start)
+        tip = np.array([0.25, 0]) + 0.07 * a * np.sign((np.array(start) - (0.25, 0)) @ a)  # geschubstes Ende
+        turned = tip + d - (0.25, 0)  # Schwerpunkt bleibt etwa: neue Achse
+        before_deg = abs(math.remainder(skew, math.pi))
+        after_deg = abs(math.remainder(math.atan2(turned[1], turned[0]), math.pi))
+        assert after_deg < before_deg and abs(d @ a) < 1e-6, (skew, before_deg, after_deg)
+        assert np.linalg.norm(d) <= PUSH_MAX + PUSH_CLEAR + 0.02
     # Arm-Sockel (an der Arm-Basis) ist kein Werkzeug, ein Werkzeug 30 cm entfernt schon
     from types import SimpleNamespace
     near = lambda poly: Vision.near_arm(SimpleNamespace(H=H1), poly)
