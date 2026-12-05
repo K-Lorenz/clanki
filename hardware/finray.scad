@@ -7,16 +7,17 @@
 // Aufbau: Hülse über die vorhandene Backe (M3-Schraube klemmt), davor der Finger als Verlängerung.
 // Druck: liegend (das Profil flach auf dem Bett), keine Stützen nötig. PLA: Wände nicht dünner als
 // 1 mm, sonst brechen sie. 100 % Infill ist egal, die Teile sind fast nur Wand.
-// Je Backe ein Stück; das Teil ist symmetrisch, für die Gegenbacke einfach umgedreht aufstecken.
-// Sind die beiden Backen verschieden dick/breit: zweimal mit eigenen Maßen erzeugen.
+// Je Backe ein Stück, die Hülse kommt von der Spitze her über das Blech, die M3-Schraube auf der Außenseite.
 //
-//   openscad -o finray.stl finray.scad
-//   openscad -o finray.stl -D jaw_t=8 -D jaw_w=18 finray.scad
+//   openscad -o finray_fest.stl finray.scad                     feste Backe
+//   openscad -o finray_beweglich.stl -D jaw_w=39.4 finray.scad   bewegliche Backe
 
-// --- an der eigenen Backe nachmessen ---
-jaw_w   = 20;    // mm: Breite der Backe (quer zur Greifrichtung)
-jaw_t   = 6;     // mm: Dicke der Backe (in Greifrichtung)
-clamp_l = 18;    // mm: so weit wird die Hülse über die Backe geschoben
+// --- Backenmaße: aus Waveshares CAD (roarm_ws_em0, meshes/link3.STL + gripper_link.STL) ---
+// Beide Backen sind 1,5-mm-Bleche, ~40 mm lang, vorn spitz; geschlossen ~4 mm Spalt.
+// feste Backe ~34,5 mm breit, bewegliche ~39,4 mm -> zwei Varianten (siehe Befehle oben).
+jaw_w   = 34.5;  // mm: Breite der Backe (quer zur Greifrichtung)
+jaw_t   = 1.5;   // mm: Dicke der Backe (in Greifrichtung)
+clamp_l = 16;    // mm: so weit wird die Hülse über die Backe geschoben (weiter stößt sie an den Servo)
 fit     = 0.3;   // mm Spiel je Seite; klemmt die Hülse zu stark: größer
 
 // --- Finger ---
