@@ -229,11 +229,64 @@ test("voice session handles microphone, transcript, speech, simulated tools, mut
   assert.match(JSON.stringify(payloads("onState").at(-1)), /idle/);
 });
 
-test("gallery covers all 24 emotes with their real Pi cue or silence", async () => {
+test("direct text and final speech work with an older provider agent and deduplicate callbacks", async t => {
+  const {sockets} = installBrowserMocks(t);
+  const {session, payloads} = await recordSession();
+  t.after(() => session.end());
+  await session.start();
+  const ws = sockets[0];
+  ws.open();
+  ws.receive({type:'conversation_initiation_metadata', conversation_initiation_metadata_event:{}});
+  const commands = () => payloads('onCommand').map(([c]) => c);
+  const transcript = (text,id) => ws.receive({type:'user_transcript',user_transcription_event:{user_transcript:text,event_id:id}});
+  const tool = (id,name,args={}) => {
+    ws.receive({type:'client_tool_call',client_tool_call:{tool_call_id:id,tool_name:name,parameters:args}});
+    return ws.sent.at(-1);
+  };
+  assert.ok(session.sendText('Fahr nach vorn'));
+  assert.equal(commands().at(-1).name,'move');
+  assert.equal(commands().at(-1).status,'running');
+  assert.deepEqual(payloads('onFace').at(-1),['forward']);
+  transcript('Stopp!', 1);
+  assert.deepEqual(commands().slice(-2).map(c => [c.name,c.status]), [['move','cancelled'],['stop','done']]);
+  assert.deepEqual(payloads('onFace').at(-1),['stopped']);
+  const count = commands().length;
+  transcript('Stopp!', 1);
+  assert.equal(tool('stop-1','stop').is_error,false);
+  assert.equal(tool('stop-1','stop').is_error,false);
+  assert.equal(tool('late-move','move',{direction:'forward'}).is_error,true);
+  assert.equal(commands().length,count);
+  transcript('Stopp!', 2);
+  assert.equal(commands().length,count+1,'same words with a fresh utterance are a new command');
+  session.sendText('Dreh dich links um dreißig Grad.');
+  const turns = () => commands().filter(c => c.name === 'turn' && c.status === 'running');
+  assert.equal(turns().at(-1).args.degrees,30);
+  transcript('Dreh dich links um dreißig Grad.', 3);
+  assert.equal(tool('turn-1','turn',{direction:'left',degrees:90}).is_error,false);
+  assert.equal(turns().length,1);
+  session.sendText('Stopp!');
+  session.sendText('Licht an!');
+  assert.deepEqual(payloads('onFace').at(-1),['light_on']);
+  const lightCount = commands().length;
+  transcript('Licht an!',4);
+  assert.equal(commands().length,lightCount);
+  session.sendText('Gib mir einen Fistbump');
+  assert.deepEqual(payloads('onFace').at(-1),['fistbump']);
+  session.sendText('Was bedeutet „Stopp“?');
+  assert.equal(tool('unwanted','stop').is_error,true);
+  assert.equal(commands().at(-1).name,'fistbump');
+  assert.ok(ws.sent.some(m => m.type==='contextual_update' && m.text.includes('Licht eingeschaltet')));
+});
+
+test("gallery covers all 23 emotes with their real Pi cue or silence", async () => {
   const { cueForFace } = await import("../public/lab/session.js");
   const manifest = JSON.parse(await readFile(new URL("../public/lab/faces/manifest.json", import.meta.url), "utf8"));
   const faces = Object.keys(manifest.clips);
-  assert.equal(faces.length, 24);
+  assert.equal(faces.length, 23);
+  for (const gesture of ["light_on", "fistbump"]) {
+    assert.equal(manifest.clips[gesture].group, "movement");
+    assert.equal(cueForFace(gesture), null);
+  }
   const audible = faces.filter(face => cueForFace(face));
   assert.deepEqual(audible.sort(), ["confused", "curious", "disappointed", "excited", "happy", "listening",
     "offering", "picking", "sleepy", "stopped", "surprised", "worried"]);

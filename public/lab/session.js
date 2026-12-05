@@ -1,5 +1,6 @@
 import { createAudio, cueForFace } from './audio.js';
 import { createSimulator } from './simulator.js';
+import { directCommand, quotedOrIndirect } from './commands.js';
 
 export { cueForFace };
 
@@ -52,6 +53,29 @@ export function createSession({ onState, onFace, onLine, onCommand, onError, onM
     muted = Boolean(value);
     for (const track of live?.stream?.getAudioTracks() || []) track.enabled = !muted;
     onMuted(muted);
+  }
+  function userTurn(call, text) {
+    const command = directCommand(text);
+    call.turn = {command, guarded: quotedOrIndirect(text)};
+    line('user', text);
+    if (command) {
+      const result = simulator.invoke(command.name, command.args);
+      call.turn.result = result;
+      send(call, {type: 'contextual_update', text:
+        `[Direktbefehl in der Simulation] ${command.name}(${JSON.stringify(command.args)}): ${result.message} Antworte anhand dieses Ergebnisses. Führe für diesen Befehl kein weiteres Werkzeug aus.`});
+    }
+  }
+  function toolResult(call, name, args) {
+    if (name === 'set_arm_light') name = 'set_light';
+    if (call.turn?.command) {
+      if (name === call.turn.command.name) return call.turn.result;
+      if (name === 'stop' || name === 'what_do_you_see') return simulator.invoke(name);
+      return {ok: false, message: 'Der Direktbefehl für diesen Gesprächsbeitrag wurde bereits verarbeitet: ' + call.turn.result.message};
+    }
+    if (call.turn?.guarded && name !== 'what_do_you_see') {
+      return {ok: false, message: 'Kein direkter Handlungsauftrag. Kein Roboterbefehl ausgeführt.'};
+    }
+    return simulator.invoke(name, args || {});
   }
   function end() {
     cancelPreview();
@@ -112,11 +136,25 @@ export function createSession({ onState, onFace, onLine, onCommand, onError, onM
         call.interrupted = Math.max(call.interrupted, msg.interruption_event?.event_id ?? -1);
         speaker?.interrupt(); break;
       case 'user_transcript': {
-        const text = msg.user_transcription_event.user_transcript;
-        if (text !== call.typed) line('user', text);
-        call.typed = null; break;
+        const event = msg.user_transcription_event;
+        const text = event.user_transcript;
+        const eventId = event.event_id ?? msg.event_id;
+        if (eventId != null) {
+          if (call.transcriptIds.has(eventId)) break;
+          call.transcriptIds.add(eventId);
+        }
+        // The text composer already logged and dispatched its own user message.
+        // An optional transcript echo consumes one matching pending entry.
+        const echoIndex = call.typed.indexOf(text);
+        if (echoIndex >= 0) call.typed.splice(echoIndex, 1);
+        else {
+          call.typed.length = 0;
+          userTurn(call, text);
+        }
+        break;
       }
       case 'agent_response':
+        call.typed.length = 0;
         call.lastAgent = line('agent', msg.agent_response_event.agent_response); break;
       case 'agent_response_correction':
         call.lastAgent = line('agent', msg.agent_response_correction_event.corrected_agent_response, call.lastAgent);
@@ -125,7 +163,7 @@ export function createSession({ onState, onFace, onLine, onCommand, onError, onM
         const {tool_name, tool_call_id, parameters} = msg.client_tool_call;
         let result = call.results.get(tool_call_id);
         if (!result) {
-          try { result = simulator.invoke(tool_name, parameters || {}); }
+          try { result = toolResult(call, tool_name, parameters); }
           catch { result = {ok: false, message: 'Der Simulationsbefehl ist fehlgeschlagen.'}; }
           call.results.set(tool_call_id, result);
         }
@@ -140,7 +178,7 @@ export function createSession({ onState, onFace, onLine, onCommand, onError, onM
   async function start() {
     if (live) return;
     cancelPreview();
-    const call = {ready: false, rate: 16000, interrupted: -1, results: new Map()};
+    const call = {ready: false, rate: 16000, interrupted: -1, results: new Map(), transcriptIds: new Set(), typed: []};
     live = call;
     onState('connecting');
     try {
@@ -193,9 +231,9 @@ export function createSession({ onState, onFace, onLine, onCommand, onError, onM
   function sendText(value) {
     const text = String(value).trim();
     if (!text || !live?.ready) return false;
-    live.typed = text;
+    live.typed.push(text);
+    userTurn(live, text);
     send(live, {type: 'user_message', text});
-    line('user', text);
     return true;
   }
   function cancelPreview() {

@@ -7,10 +7,8 @@ export const TOOL_LABELS = Object.freeze({
   pump_pliers: "Wasserpumpenzange",
   pliers: "Kombizange",
 });
-export const TABLE_LEVELS = Object.freeze(["low", "grab", "handover"]);
 export const DEFAULT_TOLERANCE_DEG = 12;
 
-const TABLE_LABELS = { low: "unten", grab: "Greifhöhe", handover: "Übergabehöhe" };
 const STARTING_ANGLES = [7, -24, 16, -18, 30, -9];
 const CHIRPS = new Set([
   "curious", "happy", "excited", "confused", "disappointed", "worried",
@@ -24,7 +22,10 @@ const newState = () => ({
   emote: "idle",
   command: null,
   tool: null,
-  tableLevel: "low",
+  lightOn: false,
+  heading: 0,
+  x: 0,
+  y: 0,
   gripper: "home",
   progress: 0,
   phaseProgress: 0,
@@ -120,6 +121,7 @@ export function createSimulator({ onChange = () => {}, onEvent = () => {}, onCom
 
   function cancelOperation() {
     clearInterval(tickTimer);
+    if (operation) updateMotion(operation.stages[operation.index], performance.now() - operation.startedAt);
     if (operation) report(operation.command, "cancelled", "Auftrag abgebrochen.");
     operation = null;
     state.running = false;
@@ -135,11 +137,16 @@ export function createSimulator({ onChange = () => {}, onEvent = () => {}, onCom
     syncEmote();
   }
 
+  function updateMotion(part, elapsed) {
+    part.move?.(Math.min(1, Math.max(0, elapsed / part.milliseconds)));
+  }
+
   function tick() {
     const current = operation;
     if (!current) return;
     const part = current.stages[current.index];
     const elapsed = Math.max(0, performance.now() - current.startedAt);
+    updateMotion(part, elapsed);
     state.phaseProgress = Math.min(1, elapsed / part.milliseconds);
     state.progress = (current.elapsed + Math.min(elapsed, part.milliseconds)) / current.duration;
     if (elapsed < part.milliseconds) {
@@ -187,13 +194,6 @@ export function createSimulator({ onChange = () => {}, onEvent = () => {}, onCom
     stage("driving", "forward", 1350, "Clanki fährt zur Person."),
   ];
 
-  function setHeight(level) {
-    const emote = level === "low" ? "lowering" : `raising_${level}`;
-    return stage(emote, emote, 650, `Der Tisch fährt auf ${TABLE_LABELS[level]}.`, () => {
-      state.tableLevel = level;
-    });
-  }
-
   function alignmentStages(tools, tolerance) {
     const stages = [stage("checking", "curious", 650, "Clanki prüft die Lage auf dem Tisch.")];
     const skewed = tools.filter((tool) => Math.abs(tool.angle) > tolerance);
@@ -236,13 +236,11 @@ export function createSimulator({ onChange = () => {}, onEvent = () => {}, onCom
       state.tool = tool.id;
       const stages = approach();
       if (Object.hasOwn(command.args, "tolerance_deg")) stages.push(...alignmentStages([tool], degrees).stages);
-      if (state.tableLevel !== "grab") stages.push(setHeight("grab"));
       stages.push(
         stage("picking", "picking", 750, `Clanki greift nach dem Werkzeug ${tool.label}.`, () => {
           tool.available = false;
           state.gripper = "holding";
         }),
-        setHeight("handover"),
         stage("offering", "offering", 800, "Clanki reicht das Werkzeug an.", () => {
           state.gripper = "offering";
         }),
@@ -253,11 +251,47 @@ export function createSimulator({ onChange = () => {}, onEvent = () => {}, onCom
       state.tool = null;
       return start(command, approach(), "Ich komme.", "Bin da.", "excited");
     },
-    set_table(command) {
-      const level = command.args.level;
-      if (!TABLE_LEVELS.includes(level)) return fail(command, "Unbekannte Tischhöhe. Erlaubt sind low, grab und handover.");
-      if (state.tableLevel === level) return settle(command, "done", `Der Tisch steht bereits auf ${TABLE_LABELS[level]}.`);
-      return start(command, [setHeight(level)], "Ich fahre den Tisch.", `Der Tisch steht auf ${TABLE_LABELS[level]}.`);
+    turn(command) {
+      const { direction, degrees = 90 } = command.args;
+      if (!["left", "right"].includes(direction) || !Number.isFinite(degrees) || degrees <= 0 || degrees > 360) {
+        return fail(command, "Drehen braucht eine Richtung und mehr als 0 bis maximal 360 Grad.");
+      }
+      const initial = state.heading;
+      const delta = (direction === "left" ? 1 : -1) * degrees;
+      const message = `Ich drehe mich ${degrees} Grad nach ${direction === "left" ? "links" : "rechts"}.`;
+      const part = stage("turning", "turn_" + direction, Math.max(200, degrees / 90 * 1000), message);
+      part.move = progress => { state.heading = (initial + delta * progress + 360) % 360; };
+      return start(command, [part], message, "Drehung abgeschlossen.");
+    },
+    move(command) {
+      const { direction, distance_m = 0.25 } = command.args;
+      if (!["forward", "backward"].includes(direction) || !Number.isFinite(distance_m) || distance_m <= 0 || distance_m > 1) {
+        return fail(command, "Fahren braucht eine Richtung und eine Strecke über 0 bis maximal 1 Meter.");
+      }
+      const forward = direction === "forward";
+      const message = `Ich fahre ${Number((distance_m * 100).toFixed(2))} Zentimeter ${forward ? "vorwärts" : "rückwärts"}.`;
+      const part = stage("driving", forward ? "forward" : "reverse", Math.max(200, distance_m / 0.25 * 1000), message);
+      const {x, y, heading} = state;
+      const angle = heading * Math.PI / 180;
+      const distance = forward ? distance_m : -distance_m;
+      part.move = progress => {
+        state.x = x + Math.cos(angle) * distance * progress;
+        state.y = y + Math.sin(angle) * distance * progress;
+      };
+      return start(command, [part], message, "Strecke gefahren.");
+    },
+    set_light(command) {
+      const { enabled } = command.args;
+      if (typeof enabled !== "boolean") return fail(command, "Für das Licht wird Ein oder Aus benötigt.");
+      if (enabled === state.lightOn) return settle(command, "done", enabled ? "Das Licht ist schon an." : "Das Licht ist schon aus.");
+      state.lightOn = enabled;
+      if (enabled) react("light_on", 1800);
+      else if (reaction === "light_on") { clearReaction(); syncEmote(); }
+      return settle(command, "done", enabled ? "Licht eingeschaltet." : "Licht ausgeschaltet.");
+    },
+    fistbump(command) {
+      return start(command, [stage("fistbump", "fistbump", 2000, "Clanki bietet einen Fistbump an.")],
+        "Hier ist meine Faust.", "Fistbump-Angebot beendet.");
     },
     release(command) {
       if (state.gripper === "home") return fail(command, "Ich halte gerade kein Werkzeug.");
@@ -265,7 +299,6 @@ export function createSimulator({ onChange = () => {}, onEvent = () => {}, onCom
         state.gripper = "home";
         state.tool = null;
       })];
-      if (state.tableLevel !== "low") stages.push(setHeight("low"));
       return start(command, stages, "Ich lasse los.", "Werkzeug übergeben.", "happy");
     },
     stop: stopCommand,
@@ -304,7 +337,7 @@ export function createSimulator({ onChange = () => {}, onEvent = () => {}, onCom
     const command = { id: ++commandId, name, args: valid ? { ...params } : {} };
     if (!Object.hasOwn(handlers, name)) return fail(command, "Unbekannter Roboterbefehl.");
     if (!valid) return fail(command, "Der Befehl erwartet benannte Parameter.");
-    if (name !== "stop" && name !== "what_do_you_see") {
+    if (name !== "stop" && name !== "what_do_you_see" && name !== "set_light") {
       if (operation) return fail(command, "Clanki führt bereits einen Auftrag aus.");
       if (state.gripper !== "home" && name !== "release") {
         return fail(command, "Clanki hält noch ein Werkzeug. Erst loslassen.");
