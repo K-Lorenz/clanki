@@ -1,10 +1,10 @@
 """Greif-Serie am echten Arm: trifft der Greifer an der Ratsche immer dieselbe Stelle, egal wo sie liegt?
 
-Ablauf je Runde: Tischbild -> Ratsche und angelernten Griffpunkt erkennen -> feste Backe knapp neben die
-Werkzeugkante fahren -> unten anhalten und bewerten (echte Armposition: Luft feste Backe <-> Werkzeug in JAW_OK?
-sonst nicht zugreifen) -> zugreifen -> flach über den Tisch an eine zufällige Stelle ziehen (angehoben fällt sie
-oft raus) -> loslassen, Ruhepose, neues Bild. Die gegriffene Stelle liegt jetzt am Ablagebefehl (feste Backe):
-wo der auf der neu erkannten Ratsche liegt, ist die getroffene Stelle (mm ab Kopfende). Gate: siehe summary().
+Ablauf je Runde: Tischbild -> Ratsche erkennen, Griffstelle (fest 121 mm vom Kopfende, vision.FIXED_GRASP_MM) ->
+Arm mit Seitenversatz (grip_side_mm) darüber absenken -> zugreifen -> flach über den Tisch an eine zufällige Stelle
+ziehen (angehoben fällt sie oft raus) -> loslassen, Ruhepose, neues Bild. Die gegriffene Stelle liegt jetzt am
+Ablagebefehl: wo der auf der neu erkannten Ratsche liegt, ist die getroffene Stelle (mm ab Kopfende). Gate: siehe
+summary(). Mit "lehren" wartet der Arm vor dem Zugreifen auf den Menschen (Browser, Port 8081).
 
 Läuft ohne den Clanki-Dienst (Arm + Kamera gehören sonst ihm):
   systemctl --user stop clanki; .venv/bin/python greifserie.py 15; systemctl --user start clanki
@@ -25,24 +25,9 @@ PLACE_Y = (-110.0, 110.0)
 GATE_MM = 8.0             # Quality Gate: jede getroffene Stelle höchstens so weit vom Mittel aller Treffer
 SLIDE_Z = 3.0             # mm über Greifhöhe: so wird die Ratsche zur neuen Stelle gezogen (nicht angehoben)
 SLIDE_STEP = 10.0         # mm je Teilstrecke beim Ziehen
-JAW_OK = (-0.002, 0.010)  # m: wie vision.JAW_GAP_OK (hier ohne Import, Selbsttest läuft ohne Modelle)
-HEAD_SHARE = 0.25         # Anteil der Länge an jedem Ende, aus dem die Breite verglichen wird (Kopf ist breiter)
-
-
 def ratchet_frame(pts_mm):
-    """Werkzeugumriss (N x 2, mm im Arm-System) -> (Kopfende, Längsachse zum Griff hin, Querachse).
-    Kopf = das breitere Ende (Ratschenkopf vs. Griff)."""
-    p = np.asarray(pts_mm, float)
-    c = p.mean(0)
-    u = np.linalg.eigh(np.cov((p - c).T))[1][:, -1]
-    n = np.array([-u[1], u[0]])
-    a, b = (p - c) @ u, (p - c) @ n
-    lo, hi = a.min(), a.max()
-    k = HEAD_SHARE * (hi - lo)
-    w_lo, w_hi = np.ptp(b[a < lo + k]), np.ptp(b[a > hi - k])
-    if w_hi > w_lo:  # Kopf auf der +u-Seite: umdrehen, damit u immer vom Kopf zum Griff zeigt
-        u, n, lo = -u, -n, -hi
-    return c + lo * u, u, n
+    import vision
+    return vision.tool_frame(pts_mm)
 
 
 def local(frame, q):
@@ -61,25 +46,19 @@ def fresh(grab, n=3):
 
 
 def summary(rows):
-    """Auswertung + Gate: vor jedem Zugreifen stand die feste Backe knapp neben dem Werkzeug (JAW_OK), alles gehalten,
-    und die gegriffene Stelle liegt entlang der Ratsche höchstens GATE_MM vom Mittel (quer zählt nicht: die
-    Klappbacke schiebt das Werkzeug beim Zugreifen seitlich an die feste Backe)."""
+    """Auswertung + Gate: alles gehalten, und die gegriffene Stelle liegt entlang der Ratsche höchstens GATE_MM vom
+    Mittel (quer zählt nicht: die Klappbacke schiebt das Werkzeug beim Zugreifen seitlich an die feste Backe)."""
     hits = np.array([r["treffer"] for r in rows if r.get("treffer")])
     aims = np.array([r["ziel"] for r in rows if r.get("ziel")])
-    gaps = [r["backe_luft_mm"] for r in rows if r.get("backe_luft_mm") is not None]
-    lo, hi = (x * 1000 for x in JAW_OK)
     out = {"runden": len(rows), "gehalten": sum(bool(r.get("gehalten")) for r in rows), "gemessen": len(hits)}
     if len(aims):
         out["ziel_mittel"] = aims.mean(0).round(1).tolist()
         out["ziel_streuung"] = aims.std(0).round(1).tolist()
-    if gaps:
-        out.update(backe_luft_min=min(gaps), backe_luft_max=max(gaps), backe_luft_ok=sum(lo <= x <= hi for x in gaps))
     if len(hits):
         dev = np.abs(hits[:, 0] - hits[:, 0].mean())
         out.update(treffer_mittel=hits.mean(0).round(1).tolist(), treffer_streuung=hits.std(0).round(1).tolist(),
                    treffer_max_abw=round(float(dev.max()), 1), gate_mm=GATE_MM,
-                   gate=bool(dev.max() <= GATE_MM and out["gehalten"] == out["runden"]
-                             and out.get("backe_luft_ok") == len(gaps) == len(rows)))
+                   gate=bool(dev.max() <= GATE_MM and out["gehalten"] == out["runden"]))
     return out
 
 
@@ -144,9 +123,8 @@ class Teach:
         chips = "".join(f'<a class="chip{" on" if t in st.get("bewertungen", []) else ""}" '
                         f'href="/cmd?a=rate&t={html.escape(t)}">{t}</a>' for t in RATINGS)
         own = [t for t in st.get("bewertungen", []) if t not in RATINGS]
-        luft = st.get("luft")
         cards = [("Runde", st.get("runde", "–")),
-                 ("Luft feste Backe", "–" if luft is None else f"{luft:+.1f} mm"),
+                 ("Ziel ab Kopfende", st.get("ziel", "–")),
                  ("Verschoben", st.get("verschoben", "–")),
                  ("Höhe", st.get("hoehe", "–"))]
         cards = "".join(f"<div class=card><small>{a}</small><b>{b}</b></div>" for a, b in cards)
@@ -220,13 +198,12 @@ document.onkeydown=e=>{{if(e.target.tagName!='INPUT'&&K[e.key]){{e.preventDefaul
             self.seq += 1
             self.done.notify_all()
 
-    def pause(self, arm, grab, H, d, g, cmd, z, out, k):
+    def pause(self, arm, grab, H, d, g, cmd, z, out, k, ziel=0.0):
         """Arm steht unten, Greifer offen. Warten auf den Menschen. -> (aktion, verschiebung [längs, quer, z] mm,
-        bewertungen, letzte Armposition, Luft am Anfang, Luft am Ende). aktion: grip / skip / stop.
+        bewertungen, letzte Armposition). aktion: grip / skip / stop. ziel = Griffstelle ab Kopfende (Anzeige).
         Verschoben wird in Bildrichtung (Steuerkreuz wie im Bild), gespeichert längs/quer zur Armrichtung."""
         import cv2
         import roarm
-        import vision
         u = g / np.linalg.norm(g)
         left = np.array([-u[1], u[0]])
         delta, ratings, n = np.zeros(3), [], 0
@@ -241,7 +218,6 @@ document.onkeydown=e=>{{if(e.target.tagName!='INPUT'&&K[e.key]){{e.preventDefaul
         def snap(note):
             nonlocal n
             p, _ = arm.settle()
-            gap = vision.jaw_gap(H, d["poly"], (p[0] / 1000, p[1] / 1000)) if p else None
             img = fresh(grab)
             cv2.imwrite(f"{out}/r{k:02d}-lehren-{n:02d}.jpg", img)
             n += 1
@@ -252,13 +228,12 @@ document.onkeydown=e=>{{if(e.target.tagName!='INPUT'&&K[e.key]){{e.preventDefaul
             x, y = map(int, px(g))
             crop = img[max(0, y - 150):y + 150, max(0, x - 200):x + 200]
             self.show(cv2.resize(crop, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC), wartet=True, runde=k,
-                      hinweis=note, luft=None if gap is None else gap * 1000, bewertungen=ratings,
+                      hinweis=note, ziel=f"{ziel:.0f} mm", bewertungen=ratings,
                       verschoben=f"{delta[0]:+.0f} längs · {delta[1]:+.0f} quer",
                       hoehe=f"{delta[2]:+.0f} mm")
-            return p, gap
+            return p
 
-        p, gap = snap("Arm wartet – Lage prüfen, verschieben, bewerten")
-        first_gap = gap
+        p = snap("Arm wartet – Lage prüfen, verschieben, bewerten")
         while True:
             c = self.q.get()
             a = c.get("a")
@@ -275,18 +250,18 @@ document.onkeydown=e=>{{if(e.target.tagName!='INPUT'&&K[e.key]){{e.preventDefaul
                 # (1-2 mm kamen nicht an), und so steht er wie beim echten Greifen (immer von oben angefahren)
                 arm.move(*target(), z + delta[2] + JOG_LIFT)
                 arm.move(*target(), z + delta[2], spd=roarm.SPEED_DOWN)
-                p, gap = snap("verschoben")
+                p = snap("verschoben")
             elif a == "rate":
                 t = c.get("t", "").strip()
                 if t in ratings:
                     ratings.remove(t)  # nochmal tippen = abwählen
                 elif t:
                     ratings.append(t)
-                p, gap = snap("bewertet")
+                p = snap("bewertet")
             elif a in ("grip", "skip", "stop"):
                 self.show(fresh(grab), wartet=False, runde=k, bewertungen=ratings,
                           hinweis={"grip": "greift zu …", "skip": "übersprungen", "stop": "Serie endet"}[a])
-                return a, delta.round(1).tolist(), ratings, p, first_gap, gap
+                return a, delta.round(1).tolist(), ratings, p
 
 
 def run(rounds, radial=0.0, teach=None):
@@ -330,15 +305,14 @@ def run(rounds, radial=0.0, teach=None):
         if d is None:
             print(f"Runde {k}: Ratsche nicht erkannt, Serie endet", flush=True)
             break
-        g = np.array(vision.to_table(v.H, d["center"])) * 1000
+        g = np.array(v.tools([d])[TOOL]) * 1000  # feste Griffstelle (vision.FIXED_GRASP_MM) bzw. angelernt
         row.update(ziel=local(rf, g), ziel_arm_mm=g.round(1).tolist(), conf=round(float(d["conf"]), 3),
                    gelernt_sim=None if d.get("grasp_sim") is None else round(float(d["grasp_sim"]), 3), problem=vision.grasp_check(v.H, d["poly"], d["center"], d["angle"]),
                    laenge_mm=round(float(np.ptp([local(rf, p)[0] for p in cv2.perspectiveTransform(
                        np.float32(d["poly"]).reshape(-1, 1, 2), v.H).reshape(-1, 2) * 1000])), 1))
         u = g / np.linalg.norm(g)
-        side = (vision.jaw_side(v.H, d["poly"], d["center"]) + vision.JAW_GAP) * 1000  # feste Backe an die Kante
-        row["seite_mm"] = round(side, 1)
-        cx, cy = rr.pick_mm(*((g + radial * u) / 1000), side)  # radial: versuchsweise näher (-) / weiter weg (+)
+        row["seite_mm"] = rr.GRIP_SIDE[0]
+        cx, cy = rr.pick_mm(*((g + radial * u) / 1000))  # radial: versuchsweise näher (-) / weiter weg (+)
         # Greifen ohne Anheben: der Greifer lässt die Ratsche nach dem Anheben oft fallen (Last am Anschlag)
         arm.grip(False, wait=False)
         arm.move(cx, cy, roarm.Z_ABOVE)
@@ -346,9 +320,9 @@ def run(rounds, radial=0.0, teach=None):
         # Pause vor dem Zugreifen: wo steht der Arm wirklich, wie weit ist die feste Backe vom Werkzeug weg?
         action = "grip"
         if teach:  # Mensch bewertet und verschiebt; keine automatische Korrektur
-            action, moved, ratings, p, gap0, gap = teach.pause(arm, grab, v.H, d, g, (cx, cy), roarm.Z_GRAB, out, k)
+            action, moved, ratings, p = teach.pause(arm, grab, v.H, d, g, (cx, cy), roarm.Z_GRAB, out, k,
+                                                    ziel=row["ziel"][0])
             row.update(lehren_aktion=action, lehren_verschoben_mm=moved, lehren_bewertung=ratings,
-                       backe_luft_anfang_mm=None if gap0 is None else round(gap0 * 1000, 1),
                        arm_ende_mm=None if not p else [round(v, 1) for v in p])
             if action == "stop":
                 arm.move(cx, cy, roarm.Z_ABOVE)
@@ -356,14 +330,10 @@ def run(rounds, radial=0.0, teach=None):
                 with open(f"{out}/runden.jsonl", "a") as f:
                     f.write(json.dumps(row) + "\n")
                 break
-        else:  # nachrücken, bis die feste Backe knapp neben der Kante steht
-            gap, _ = rr.settle_jaw(arm, v.H, d["poly"], (cx, cy))
-        row["backe_luft_mm"] = None if gap is None else round(gap * 1000, 1)
         img_open = fresh(grab)
         cv2.imwrite(f"{out}/r{k:02d}-offen.jpg", img_open)
-        if action == "skip" or not teach and gap is not None and not vision.JAW_GAP_OK[0] <= gap <= vision.JAW_GAP_OK[1]:
-            print(f"Runde {k}: nicht zugegriffen (feste Backe {'-' if gap is None else f'{gap * 1000:+.1f}'} mm neben der Ratsche)",
-                  flush=True)
+        if action == "skip":
+            print(f"Runde {k}: übersprungen", flush=True)
             arm.move(cx, cy, roarm.Z_ABOVE)
             row["gehalten"] = False
             frame, d, rf = detect(f"r{k:02d}-nachher")
@@ -570,16 +540,13 @@ def selftest():
         rf = ratchet_frame(moved)
         a, b = local(rf, np.array([120.0, 0.0]) @ R.T + (250, -40))
         assert abs(a - 135) < 2 and abs(b) < 1, (ang, a, b)  # Kopfende liegt bei -15
-    rows = [{"gehalten": True, "treffer": (100 + e, 20 * e), "ziel": (100, 0), "backe_luft_mm": 3.0} for e in (-3, 0, 3)]
+    rows = [{"gehalten": True, "treffer": (100 + e, 20 * e), "ziel": (100, 0)} for e in (-3, 0, 3)]
     s = summary(rows)
     assert s["gate"] and s["treffer_max_abw"] < GATE_MM, s  # quer darf streuen
-    assert not summary(rows + [{"gehalten": True, "treffer": (120, 0), "backe_luft_mm": 3.0}])["gate"]
-    assert not summary(rows + [{"gehalten": True, "treffer": (100, 0), "backe_luft_mm": 25.0}])["gate"]
-    # Nachrücken vor dem Zugreifen: Arm bleibt immer 5 mm (nach rechts, Richtung Werkzeug) vor dem Befehl stehen
-    import real_robot as rr
-    import vision
+    assert not summary(rows + [{"gehalten": True, "treffer": (120, 0)}])["gate"]
+    assert not summary(rows + [{"gehalten": False, "treffer": (100, 0)}])["gate"]
 
-    class Arm:
+    class Arm:  # Fake: bleibt 5 mm (in -y) hinter dem Befehl
         pos = None
 
         def move(self, x, y, z, spd=None):
@@ -588,11 +555,7 @@ def selftest():
         def settle(self):
             return self.pos, 0.1
     arm = Arm()
-    stick = [(250, -5), (350, -5), (350, 5), (250, 5)]  # 10 mm breit, radial; H: 1 px = 1 mm
-    cmd = (300.0, 5.0 + vision.JAW_GAP * 1000)  # geplant: 3 mm Luft, landet aber 2 mm auf der Kante
-    arm.move(*cmd, 0)
-    gap, ok = rr.settle_jaw(arm, np.diag([1e-3, 1e-3, 1.0]), stick, cmd)
-    assert ok and abs(gap - vision.JAW_GAP) <= 0.002, gap
+    stick = [(250, -5), (350, -5), (350, 5), (250, 5)]
     # Lehr-Pause übers Netz: verschieben (Arm fährt, neues Bild), bewerten, zugreifen
     import tempfile
     import threading
@@ -610,7 +573,7 @@ def selftest():
             urllib.request.urlopen(f"http://127.0.0.1:18081/cmd?{q}", timeout=20).read()
         t.join(5)
         assert len(os.listdir(out)) == 4, os.listdir(out)  # je Schritt ein Bild (Anfang, 2x verschoben, bewertet)
-    action, moved, ratings, pos, gap0, gap = res["r"]
+    action, moved, ratings, pos = res["r"]
     # Bild (1 px = 1 mm, x = Arm-x): rechts im Bild = +x = weiter weg, runter im Bild = +y = links vom Arm
     assert action == "grip" and moved == [5.0, 1.0, 0.0] and ratings == ["gut"], res
     assert np.allclose(pos[:2], (305.0, 4.0)), pos  # Fake bleibt 5 mm in -y hinter dem Befehl

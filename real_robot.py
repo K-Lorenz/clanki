@@ -104,44 +104,16 @@ GRASPLOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "grasplog") 
 PICK_OFFSET = [0.0, 0.0]
 # mm quer zur Armrichtung (links positiv): eine Backe des RoArm-Greifers ist fest, die Mitte zwischen den
 # geöffneten Backen liegt neben der Armmitte. Mittig angefahren landet die feste Backe AUF dem Werkzeug und
-# schiebt es weg (grasplog 05.12.). Im Greiftest einstellbar, kommt aus calib.json
+# schiebt es weg (grasplog 05.12.). Im Greiftest einstellbar, kommt aus calib.json. Lehr-Runden 05.12. abends:
+# Konrad schob den Arm im Mittel 9,6 ± 4,7 mm RECHTS neben den Griffpunkt -> grip_side_mm = -10
 GRIP_SIDE = [10.0]
 
 
-def pick_mm(x, y, side=None):
-    """Werkzeugposition (m, Arm-System) -> Greifbefehl in mm: + Versatz (fest) + seitlich zur Armrichtung.
-    side = Seitenversatz in mm (feste Backe knapp neben die Werkzeugkante, vision.jaw_side), sonst GRIP_SIDE."""
+def pick_mm(x, y):
+    """Werkzeugposition (m, Arm-System) -> Greifbefehl in mm: + Versatz (fest) + seitlich zur Armrichtung."""
     a = math.atan2(y, x)
-    s = GRIP_SIDE[0] if side is None else side
-    return (x * 1000 + PICK_OFFSET[0] - s * math.sin(a),
-            y * 1000 + PICK_OFFSET[1] + s * math.cos(a))  # mm (x vom Arm weg, y nach links): Korrektur fürs Greifen, aus calib.json
-
-
-JAW_TRIES = 3  # so oft vor dem Zugreifen seitlich nachrücken (nur greifserie.py; der Ablauf misst bisher nur)
-
-
-def settle_jaw(a, H, poly, cmd, tries=None):
-    """Vor dem Zugreifen anhalten und bewerten: wo steht der Arm wirklich (Rückmeldung nach Stillstand), wie weit
-    ist die feste Backe (Armmitte) von der Werkzeugkante weg? Weicht das um mehr als 2 mm von JAW_GAP ab: seitlich
-    um die Abweichung nachrücken und neu messen (der Arm bleibt gemessen 2-5 mm vor dem Befehl stehen).
-    cmd = Armbefehl (mm), von dem aus nachgerückt wird (nicht die gemessene Position, sonst addiert sich der
-    Rückstand). -> (Luft in m oder None, zugreifen ja/nein). Zugreifen nur innerhalb vision.JAW_GAP_OK."""
-    import roarm
-    import vision
-    gap = None
-    for _ in range(JAW_TRIES if tries is None else tries):
-        p, _ = a.settle()
-        if not p:
-            return gap, True  # keine Rückmeldung: nicht blockieren
-        gap = vision.jaw_gap(H, poly, (p[0] / 1000, p[1] / 1000))
-        err = vision.JAW_GAP - gap
-        if abs(err) <= 0.002:
-            break
-        r = math.hypot(*p[:2])
-        left = (-p[1] / r, p[0] / r)  # feste Backe sitzt links der Armrichtung: nach links = mehr Luft
-        cmd = (cmd[0] + err * 1000 * left[0], cmd[1] + err * 1000 * left[1])
-        a.move(*cmd, roarm.Z_GRAB, spd=roarm.SPEED_DOWN)
-    return gap, vision.JAW_GAP_OK[0] <= gap <= vision.JAW_GAP_OK[1]
+    return (x * 1000 + PICK_OFFSET[0] - GRIP_SIDE[0] * math.sin(a),
+            y * 1000 + PICK_OFFSET[1] + GRIP_SIDE[0] * math.cos(a))  # mm (x vom Arm weg, y nach links): Korrektur fürs Greifen, aus calib.json
 
 
 def load_table_height():
@@ -380,16 +352,10 @@ class RealRobot:
         # Was die Tischkamera vor dem Griff sah: daraus wird nach dem Griff gelernt (pick_ok)
         dets = [d for d in self.table_dets if d["name"] == name]
         self._attempt = (self.table_frame, max(dets, key=lambda d: d["conf"])) if dets else None
-        side = self._jaw_side()
-
-        def at_bottom(a):
-            ok = self._check_jaw(a)  # Pause: steht die feste Backe knapp neben dem Werkzeug?
-            self._measure_grip(name, (x, y), corr)
-            return ok
 
         def job(a):
-            self._pick_cmd = pick_mm(x + corr[0], y + corr[1], side)
-            self._grip_ok = a.pick(*self._pick_cmd, at_bottom=lambda: at_bottom(a))
+            self._grip_ok = a.pick(*pick_mm(x + corr[0], y + corr[1]),
+                                   at_bottom=lambda: self._measure_grip(name, (x, y), corr))
             log(f"Greifer hält etwas: {'ja' if self._grip_ok else 'nein'}")
             if self._grip_ok:
                 # aus dem Kamerabild und gleich dahin, wo übergeben wird: zur Hand, wenn sie schon zu sehen ist
@@ -401,27 +367,6 @@ class RealRobot:
                 else:
                     a.handover()
         self._arm_job(job, 2.5)
-
-    def _jaw_side(self):
-        """Seitenversatz (mm) für diesen Griff: feste Backe an die Werkzeugkante + Luft. None = GRIP_SIDE."""
-        import vision
-        H = self._table[0].H if self._table else None
-        if not self._attempt or H is None:
-            return None
-        d = self._attempt[1]
-        return (vision.jaw_side(H, d["poly"], d["center"]) + vision.JAW_GAP) * 1000
-
-    def _check_jaw(self, a):
-        """Pause vor dem Zugreifen (siehe settle_jaw) mit dem Werkzeugumriss aus der Erkennung vor dem Griff."""
-        H = self._table[0].H if self._table else None
-        if not self._attempt or H is None:
-            return True
-        # ponytail: nur messen und protokollieren - das Nachrücken lief am 05.12. in die falsche Richtung (Konrad);
-        # erst nachrücken/abbrechen, wenn die Lehr-Runden (greifserie.py lehren) die Messung bestätigt haben
-        gap, ok = settle_jaw(a, H, self._attempt[1]["poly"], self._pick_cmd, tries=1)
-        if gap is not None:
-            log(f"Feste Backe {gap * 1000:+.1f} mm neben dem Werkzeug (gemessen, {'passt' if ok else 'außerhalb'})")
-        return True
 
     def _measure_grip(self, name, target, applied):
         """Greifer steht unten: Tischbild gegen das Bild vor dem Griff -> wo steht der Greifer wirklich?

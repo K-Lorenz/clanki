@@ -207,10 +207,11 @@ class Vision:
         best = {}
         for d in sorted(dets, key=lambda d: d["conf"]):
             if d["name"] not in ("person", "unknown"):
-                best[d["name"]] = d["center"]
+                best[d["name"]] = d
         if self.H is None:
             return {}
-        return {n: to_table(self.H, c) for n, c in best.items()}
+        return {n: fixed_grasp(self.H, d["poly"], FIXED_GRASP_MM[n]) if n in FIXED_GRASP_MM
+                else to_table(self.H, d["center"]) for n, d in best.items()}
 
     @staticmethod
     def person(dets, shape, dist=None):
@@ -282,33 +283,33 @@ def grasp_check(H, poly, center, angle):
     return "wide" if hi - lo > GRIP_MAX_MM else None
 
 
-JAW_GAP = 0.003      # m: so viel Luft zwischen fester Backe und Werkzeugkante anfahren (Kalibrierknopf)
-JAW_GAP_OK = (-0.002, 0.010)  # m: vor dem Zugreifen gemessen - nur in diesem Bereich zugreifen (sonst schiebt
-                              # die Klappbacke das Werkzeug weit weg bzw. die feste Backe steht drauf)
+HEAD_SHARE = 0.25   # Anteil der Länge an jedem Ende, aus dem die Breite verglichen wird (Ratschenkopf ist breiter)
+# Kalibrierknopf: feste Griffstelle in mm vom Kopfende (aus den Lehr-Runden 05.12.: Konrad schob im Mittel auf
+# 120,5 ± 5 mm; der angelernte Punkt sprang zwischen 91 und 116 mm). Werkzeuge ohne Eintrag: angelernter Punkt.
+FIXED_GRASP_MM = {"ratchet": 121.0}
 
 
-def _across(H, center_px):
-    """Greifpunkt (m) und Einheitsvektor quer zur Armrichtung, nach links (Seite der festen Backe)."""
-    p = np.array(to_table(H, center_px))
-    u = p / np.linalg.norm(p)
-    return p, np.array([-u[1], u[0]])
+def tool_frame(pts_mm):
+    """Werkzeugumriss (N x 2, mm im Arm-System) -> (Kopfende, Längsachse zum Griff hin, Querachse).
+    Kopf = das breitere Ende (Ratschenkopf vs. Griff)."""
+    p = np.asarray(pts_mm, float)
+    c = p.mean(0)
+    u = np.linalg.eigh(np.cov((p - c).T))[1][:, -1]
+    n = np.array([-u[1], u[0]])
+    a, b = (p - c) @ u, (p - c) @ n
+    lo, hi = a.min(), a.max()
+    k = HEAD_SHARE * (hi - lo)
+    w_lo, w_hi = np.ptp(b[a < lo + k]), np.ptp(b[a > hi - k])
+    if w_hi > w_lo:  # Kopf auf der +u-Seite: umdrehen, damit u immer vom Kopf zum Griff zeigt
+        u, n, lo = -u, -n, -hi
+    return c + lo * u, u, n
 
 
-def jaw_side(H, poly, center_px):
-    """Abstand Greifpunkt -> Werkzeugkante auf der Seite der festen Backe (links der Armrichtung), in m.
-    Dorthin plus JAW_GAP gehört die feste Backe, damit die Klappbacke das Werkzeug nur kurz an sie schiebt."""
-    p, n = _across(H, center_px)
+def fixed_grasp(H, poly, mm_from_head):
+    """Feste Griffstelle: mm_from_head entlang der Längsachse ab dem Kopfende -> (x, y) in m im Arm-System."""
     mm = cv2.perspectiveTransform(np.float32(poly).reshape(-1, 1, 2), H).reshape(-1, 2) * 1000
-    t = 0
-    while t < 100 and cv2.pointPolygonTest(mm, tuple(map(float, p * 1000 + (t + 1) * n)), False) >= 0:
-        t += 1
-    return t / 1000
-
-
-def jaw_gap(H, poly, jaw_xy):
-    """Wie weit steht die feste Backe (Armmitte, m) neben dem Werkzeug? > 0 daneben, < 0 drauf. In m."""
-    mm = cv2.perspectiveTransform(np.float32(poly).reshape(-1, 1, 2), H).reshape(-1, 2) * 1000
-    return -cv2.pointPolygonTest(mm, (float(jaw_xy[0]) * 1000, float(jaw_xy[1]) * 1000), True) / 1000
+    head, u, _ = tool_frame(mm)
+    return tuple(float(v) for v in (head + mm_from_head * u) / 1000)
 
 
 PUSH_IN = 0.015    # m: so weit vom Werkzeugende nach innen ansetzen (ganz außen rutscht der Greifer vorbei)
@@ -600,10 +601,12 @@ def selftest():
     assert grasp_check(H1, stick, (300, 0), math.pi / 2) == "skew"  # quer zum Arm
     block = [(270, -40), (330, -40), (330, 40), (270, 40)]  # 80 mm breit
     assert grasp_check(H1, block, (300, 0), 0.0) == "wide"
-    # feste Backe: Stab 10 mm breit, radial bei y = 0 -> Kante links 5 mm neben dem Greifpunkt
-    assert abs(jaw_side(H1, stick, (300, 0)) - 0.005) < 0.0015
-    assert abs(jaw_gap(H1, stick, (0.300, 0.008)) - 0.003) < 0.0005   # 3 mm neben der Kante
-    assert jaw_gap(H1, stick, (0.300, 0.0)) < 0                       # mitten drauf
+    # feste Griffstelle: Ratsche (Kopf breiter) liegt quer -> Punkt 121 mm vom Kopfende auf der Achse, Kopf links
+    rat = [(100, -15), (130, -15), (130, -6), (240, -6), (240, 6), (130, 6), (130, 15), (100, 15)]
+    x, y = fixed_grasp(H1, rat, FIXED_GRASP_MM["ratchet"])
+    assert abs(x - 0.221) < 0.002 and abs(y) < 0.002, (x, y)
+    x, y = fixed_grasp(H1, [(340 - a, b) for a, b in rat], FIXED_GRASP_MM["ratchet"])  # gespiegelt: Kopf rechts
+    assert abs(x - 0.119) < 0.002, x
     # Schubsen: Stab 140 x 20 mm um (250, 0), 50° schräg zur Armrichtung -> ein Ende so schubsen, dass er sich
     # zur Armrichtung dreht; gerader Stab braucht keins
     for skew in (math.radians(50), math.radians(-50), math.radians(130)):
