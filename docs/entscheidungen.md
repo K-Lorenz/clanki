@@ -4,7 +4,7 @@ Stand: Hackathon, 47 h. Jede Zeile: was entschieden ist und warum.
 
 ## Ziel der Demo
 
-Ein durchgehender Ablauf: *„Hey Clanki, bring mir die Ratsche.“* → Clanki fährt zur Person → greift dort erst das Werkzeug vom eigenen Tisch → Tisch hoch → Arm reicht es → loslassen erst auf „hab's“/„danke“ oder Knopf. Alles, was in diesem Ablauf nicht vorkommt, ist optional.
+Ein durchgehender Ablauf: *„Hey Clanki, bring mir die Ratsche.“* → Clanki fährt zur Person → greift dort erst das Werkzeug vom eigenen Tisch → Arm reicht es → loslassen erst auf „hab's“/„danke“ oder Knopf. Alles, was in diesem Ablauf nicht vorkommt, ist optional.
 
 ## Hardware
 
@@ -14,7 +14,7 @@ Ein durchgehender Ablauf: *„Hey Clanki, bring mir die Ratsche.“* → Clanki 
 | Kameras | 2 × Joy-it RB-Camera-JT-V2-120 (IMX219, 120°) | vorne: weiter Blick findet die Person schneller. Tisch: braucht **Entzerrung** (Schachbrett), sonst liegt der Greifpunkt am Rand daneben |
 | Kamerakabel | Pi 5 hat 22-polige Buchsen | 15→22-Pin-Kabel pro Kamera nötig |
 | Arm | Waveshare RoArm-M2 | fertig, ESP32 mit eigener Ansteuerung; kleines Werkzeuggewicht, **kein drehbares Handgelenk** (prüfen) → Werkzeuge radial zur Arm-Basis legen |
-| Fahrbasis, Tisch | offen | Vorschlag: Differentialantrieb, Linearaktuator mit Endschaltern, 3 feste Höhen |
+| Fahrbasis, Tisch | Differentialantrieb, feste Tischplatte | Fahrbefehle steuern die Basis. Der Arm übernimmt die Übergabe. |
 | Sensoren | LiDAR + Kameras | LiDAR für Abstand/Hindernisse, Kamera für Richtung zur Person |
 
 ## Software

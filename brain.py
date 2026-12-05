@@ -13,7 +13,8 @@ import time
 from collections import deque
 
 from alignment import DEFAULT_TOLERANCE_DEG, axis_error, plan_nudge
-from robot import TABLE_LEVELS
+from direct_motion import DirectCommands
+from face_state import FACE_SLEEP_AFTER, FaceState
 
 V_MAX = 0.8        # m/s im Freien
 SLOW_FROM = 1.5    # ab hier bremsen (m, LiDAR vorn)
@@ -62,8 +63,10 @@ WAIT_FOR_PERSON = 60.0  # s warten, dass die Person herkommt, dann aufgeben
 FIST_OFFER_SECONDS = 8.0  # Kalibrierknopf: danach endet das Angebot an Ort und Stelle
 
 
-class Brain:
-    def __init__(self, robot, say=print):
+class Brain(FaceState, DirectCommands):
+    def __init__(self, robot, say=print, *, clock=time.monotonic):
+        self._init_faces(clock)
+        self._init_motion()
         self.robot = robot
         self.say = say  # Meldungen an den Nutzer (Voice-Agent oder print)
         self.q = queue.Queue()
@@ -73,10 +76,13 @@ class Brain:
         self.cmd = (0.0, 0.0)
         self.last = None
         self.operator_status = ""
-        self._operator_generation = 0
         self._last_nudge = None
 
     def _say(self, key, **kw):
+        emote = {"here": "excited", "failed": "disappointed", "gone": "confused", "lost": "disappointed",
+                 "blocked": "worried", "stuck": "worried", "giveup": "disappointed"}.get(key)
+        if emote:
+            self._react(emote)
         self.say(random.choice(LINES[key]).format(**kw))
 
     # --- Befehle (thread-sicher) ---
@@ -99,6 +105,7 @@ class Brain:
         return None
 
     def _request_alignment(self, action, name, tolerance_deg):
+        generation = self._stop_generation
         try:
             degrees = float(tolerance_deg)
         except (ValueError, TypeError, OverflowError):
@@ -111,37 +118,47 @@ class Brain:
             seen = self.robot.tools(max_age=5)
             if name not in seen:
                 return f"{name} liegt nicht auf dem Tisch. Ich sehe: {', '.join(seen) or 'nichts'}."
-        self.q.put((action, (name, degrees)))
+        if not self._queue_if_current(generation, action, (name, degrees)):
+            return "Werkzeugauftrag durch Stopp verworfen."
         if action == "bring":
             return f"Okay, ich hole {name}."
         return f"Ich prüfe {name or 'alle Werkzeuge'} mit {degrees:g} Grad Toleranz."
 
     def come(self):
+        generation = self._stop_generation
         if self.robot.arm == "handover":  # Arm ausgestreckt mit Werkzeug: nicht losfahren (Hintergrund-"komm her")
             return "Ich halte dir das Werkzeug schon hin. Sag 'lass los', wenn du es hast."
-        self.q.put(("come", None))
+        if not self._queue_if_current(generation, "come", None):
+            return "Fahrbefehl durch Stopp verworfen."
         return "Ich komme."
 
-    def set_table(self, level):
-        if level not in TABLE_LEVELS:
-            return f"Unbekannte Höhe. Möglich: {', '.join(TABLE_LEVELS)}."
-        self.q.put(("table", level))
-        return "Okay."
-
-    def set_arm_light(self, enabled):
+    def set_light(self, enabled):
+        if type(enabled) is not bool:
+            return "Armlampe konnte nicht geschaltet werden. Bitte Licht ein oder aus angeben."
         try:
             self.robot.set_arm_light(enabled)
         except (ValueError, RuntimeError, OSError) as exc:
+            self.show_confusion()
             return f"Armlampe konnte nicht geschaltet werden. {exc}"
+        if enabled:
+            self._react("light_on")
+        else:
+            with self._face_lock:
+                if self._reaction == "light_on":
+                    self._reaction_until = 0.0
         return "Einschaltbefehl für die Armlampe gesendet." if enabled else "Ausschaltbefehl für die Armlampe gesendet."
 
+    set_arm_light = set_light
+
     def release(self):
+        generation = self._stop_generation
         if self.state == "FISTBUMP" or self.robot.arm == "blocked" or (
                 self.state == "IDLE" and self.robot.holding is None and getattr(self.robot, "manual_grip", False)):
             return self.open_grip()
         if self.robot.arm != "handover" and self.state != "HANDOVER":
             return "Ich halte gerade nichts hin, da gibt es nichts loszulassen."  # ehrlich, sonst behauptet der Agent es
-        self.q.put(("release", None))
+        if not self._queue_if_current(generation, "release", None):
+            return "Loslassen durch Stopp verworfen."
         return "Lasse los."
 
     def grip(self):
@@ -154,13 +171,15 @@ class Brain:
         return self._request_operator("fistbump")
 
     def _request_operator(self, action):
+        generation = self._stop_generation
         if self.robot.holding is not None:
             return "Der Greifer hält ein Werkzeug. Bei der Übergabe Loslassen verwenden."
         if self.state != "IDLE" and not (self.state == "FISTBUMP" and action == "open"):
             return "Der Roboter hat einen laufenden Auftrag."
         if self.robot.arm == "blocked" and action != "open":
             return "Armposition prüfen. Erst mit Loslassen den Greifer an Ort und Stelle öffnen."
-        self.q.put((action, self._operator_generation))
+        if not self._queue_if_current(generation, action, generation):
+            return "Armbefehl durch Stopp verworfen."
         return "Fistbump angefragt." if action == "fistbump" else "Greiferbefehl angefragt."
 
     def _operator_message(self, message):
@@ -173,12 +192,12 @@ class Brain:
         self._operator_message(message)
 
     def stop(self):
-        self._operator_generation += 1
-        self._drive(0, 0)  # sofort, nicht erst im nächsten tick
-        self.q.put(("stop", None))
+        self._queue_stop()
+        self._show_stopped()
         return "Gestoppt."
 
     def describe(self):
+        self._react("curious")
         tools = ", ".join(self.robot.tools(max_age=5)) or "keine Werkzeuge"
         p = self.robot.person()
         person = f"eine Person in {p[1]:.1f} m" if p else "keine Person"
@@ -196,8 +215,10 @@ class Brain:
             self._to("IDLE")
             self.say(f"Armauftrag abgebrochen: {reason}")
             return
-        while not self.q.empty():
-            self._handle(*self.q.get())
+        if self._mechanism_face and not self.robot.busy():
+            self._mechanism_face = None
+            self._keep_awake()
+        self._drain_commands()
         r = self.robot
         self.timer += dt
         on_tool_approach = self.goal == "bring" and self.state in ("FIND_PERSON", "DRIVE")
@@ -216,6 +237,7 @@ class Brain:
                 return
             if self.state in ("PICK", "HANDOVER") and self.goal == "bring":
                 r.arm_release()
+                self._mechanism_face = "releasing"
                 self.drops += 1
                 if self.drops > DROP_TRIES:
                     self._say("failed")
@@ -225,7 +247,9 @@ class Brain:
                     self._to("PICK")  # neu erkennen, neu greifen
                 return
 
-        if self.state == "FISTBUMP":
+        if self.state == "DIRECT":
+            self._tick_motion(dt)
+        elif self.state == "FISTBUMP":
             if self.timer >= FIST_OFFER_SECONDS or time.monotonic() >= self._offer_deadline:
                 self._finish_fistbump("Fistbump-Angebot beendet. Der Greifer bleibt an Ort und Stelle.")
             else:
@@ -239,9 +263,7 @@ class Brain:
                         self._operator_message("Fistbump bereit. Der Greifer steht still. Du kannst ihn sanft antippen.")
 
         elif self.state == "PICK" and not r.busy():
-            if r.level != "grab":
-                r.table("grab")
-            elif r.arm != "holding":
+            if r.arm != "holding":
                 self._align_tool(self.tool, pickup=True)
             elif hasattr(r, "pick_ok") and not r.pick_ok():  # Greifer leer oder Werkzeug liegt noch da
                 r.arm_release()  # aufmachen, Arm aus dem Bild; danach neu erkennen und nochmal greifen
@@ -251,17 +273,14 @@ class Brain:
                 else:
                     self._say("retry")
             else:
-                r.table("handover")
                 self._to("HANDOVER")
 
         elif self.state == "ALIGN" and not r.busy():
-            if r.level != "grab":
-                r.table("grab")
-            elif self._align_names is None:
+            if self._align_names is None:
                 self._align_names = deque(r.tools())
                 if not self._align_names:
                     self.say("Ich sehe keine Werkzeuge auf dem Tisch.")
-                    self._finish_alignment()
+                    self._to("IDLE")
             else:
                 self._align_tool(self._align_names[0], pickup=False)
 
@@ -321,6 +340,7 @@ class Brain:
         elif self.state == "HANDOVER" and not r.busy():
             if r.arm == "holding":
                 r.arm_handover()
+                self._mechanism_face = "offering"
             elif self.offered is None:  # Arm ist an der Hand: erst jetzt "Hier, bitte"
                 self._say("handover")
                 self.offered = self.timer
@@ -330,10 +350,10 @@ class Brain:
         elif self.state == "RELEASE" and not r.busy():
             if r.arm != "home":
                 r.arm_release()
-            elif r.level != "low":
-                r.table("low")
+                self._mechanism_face = "releasing"
             else:
                 self._to("IDLE")
+                self._react("happy")
 
     def _align_tool(self, name, *, pickup):
         r = self.robot
@@ -371,6 +391,7 @@ class Brain:
             if r.arm_pick(name, *(pose.grasp_xy or (pose.x, pose.y))) is False:
                 self._alignment_result(name, "Greiffreigabe veraltet. Bitte Werkzeug und Einmessung neu prüfen.")
                 return
+            self._mechanism_face = "picking"
             self.tries += 1
             self._last_nudge, self._nudges = None, 0
             return
@@ -379,6 +400,7 @@ class Brain:
         elif self._last_nudge and self._last_nudge.progress_deg(pose) < MIN_PROGRESS_DEG:
             self._alignment_result(name, f"keine ausreichende Verbesserung, noch {error:.1f}° Abweichung.")
         elif r.arm_nudge(name, nudge):
+            self._mechanism_face = "picking"
             self._last_nudge = nudge
             self._nudges += 1
         else:
@@ -398,8 +420,6 @@ class Brain:
             self._finish_alignment()
 
     def _finish_alignment(self):
-        if self.robot.level != self._initial_level:
-            self.robot.table(self._initial_level)
         self._to("IDLE")
 
     def _steer(self, bearing, dist):
@@ -421,10 +441,6 @@ class Brain:
         v *= max(0.0, math.cos(target))  # erst drehen, dann fahren
         return v, max(-1.5, min(1.5, 1.5 * target))
 
-    def _drive(self, v, w):
-        self.cmd = (v, w)
-        self.robot.drive(v, w)
-
     def _handle(self, cmd, arg):
         r = self.robot
         if self.state == "FISTBUMP":
@@ -437,15 +453,13 @@ class Brain:
             if reason := self._tool_interlock():
                 self.say(reason)
                 return
-        if self.state in ("ALIGN", "PICK") and cmd in ("stop", "bring", "check_tool", "align_all", "come", "table"):
+        if self.state in ("ALIGN", "PICK") and cmd in ("stop", "bring", "check_tool", "align_all", "come"):
             r.cancel_nudge()
-            if cmd == "table":
-                self._to("IDLE")
         if cmd == "stop":
             self._drive(0, 0)
             self._to("IDLE")
         elif cmd in ("fistbump", "grip", "open"):
-            if arg != self._operator_generation:
+            if arg != self._stop_generation:
                 return
             if (self.state != "IDLE" or r.holding is not None or r.busy() or r.v or r.w
                     or (r.arm == "blocked" and cmd != "open")):
@@ -453,8 +467,9 @@ class Brain:
                 return
             try:
                 if cmd == "fistbump":
+                    self._react("fistbump")
                     r.offer_fistbump()
-                    if arg != self._operator_generation:
+                    if arg != self._stop_generation:
                         r.end_fistbump()
                         self._operator_message("Fistbump abgebrochen.")
                         return
@@ -465,6 +480,11 @@ class Brain:
                 else:
                     self._operator_message(r.operator_grip(cmd == "grip"))
             except (ValueError, RuntimeError, OSError) as exc:
+                if cmd == "fistbump" and arg == self._stop_generation:
+                    if isinstance(exc, ValueError) and r.arm != "blocked":
+                        self._react("fistbump")  # Angebot versucht, z. B. Hand noch nicht im Bild.
+                    else:
+                        self.show_confusion()
                 self._operator_message(str(exc))
         elif cmd in ("bring", "check_tool", "align_all"):
             self.tool, self._tolerance_deg = arg
@@ -475,14 +495,12 @@ class Brain:
                 self.drops = 0
                 self._to("FIND_PERSON")
             else:
-                self._initial_level, self._align_failed = r.level, 0
+                self._align_failed = 0
                 self._align_names = None if cmd == "align_all" else deque([self.tool])
                 self._to("ALIGN")
         elif cmd == "come":
             self.goal = "come"
             self._to("FIND_PERSON")
-        elif cmd == "table":
-            r.table(arg)
         elif cmd == "release" and self.state == "HANDOVER":
             self.release_wanted = True
         elif cmd == "release" and r.arm == "handover":  # Übergabe wurde unterbrochen, Arm hält noch hin
@@ -491,6 +509,7 @@ class Brain:
 
     def _to(self, state):
         self.state, self.timer = state, 0.0
+        self._keep_awake()
         if state == "DRIVE":
             self.best, self.stuck, self.waiting = math.inf, 0.0, False
         if state == "PICK":
@@ -532,7 +551,7 @@ if __name__ == "__main__":
     assert brain.state == "HANDOVER" and robot.holding == "pliers", "nicht schon unterwegs loslassen"
     run(10, until=lambda: brain.state == "IDLE")
     assert any(s in LINES["handover"] for s in said), said
-    assert brain.state == "IDLE" and robot.holding is None and robot.level == "low"
+    assert brain.state == "IDLE" and robot.holding is None
 
     # Übergabe unterbrochen (Hintergrund-"komm her" vor dem Fix): "lass los" muss trotzdem loslassen
     assert "nichts loszulassen" in brain.release()

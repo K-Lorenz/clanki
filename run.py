@@ -3,23 +3,29 @@
   uv run run.py            Befehle tippen, mit help anzeigen
   uv run run.py --sim      dieselben Befehle ohne Hardware ausprobieren
   uv run run.py --voice    Sprache (Wake-Word bzw. Enter = reden)
-  --http [PORT]            Stream + Knöpfe im Browser (Standard 8080), --full Vollbild am Pi-Monitor
+  --http [PORT]            Stream + Knöpfe im Browser (Standard 8080)
+  --face                   Clankis Gesicht im Vollbild, Leertaste zum Reden, Escape zum Beenden
+  --full                   Kamera und Radar im Vollbild
 """
 import os
 import sys
 import threading
 import time
+from contextlib import ExitStack
 
 from alignment import DEFAULT_TOLERANCE_DEG
 from brain import Brain
+from emote_audio import EmoteAudio
+from hotspot import HotspotMonitor
 from real_robot import CHAT, RealRobot, compose, serve
 from robot import TOOLS, FakeRobot
 
 TICK = 0.05  # s; 20 Hz Regeltakt
 
 
-COMMANDS = ("bring NAME [Grad] | check-tool NAME [Grad] | align-all [Grad] | "
-            "come | table HÖHE | light on|off | grip | open | fistbump | armstatus | release | stop | see | quit")
+COMMANDS = ("bring NAME [Grad] | check-tool NAME [Grad] | align-all [Grad] | come | "
+            "turn left|right [Grad] | move forward|backward [Meter] | light on|off | "
+            "grip | open | fistbump | armstatus | release | stop | see | quit")
 
 
 def command(brain, line):
@@ -39,9 +45,16 @@ def command(brain, line):
         if args not in (["on"], ["off"]):
             return "Aufruf: light on|off"
         return brain.set_arm_light(args == ["on"])
+    if cmd == "turn":
+        if 1 <= len(args) <= 2 and args[0] in ("left", "right"):
+            return brain.turn(*args)
+        return "Aufruf: turn left|right [Grad]"
+    if cmd == "move":
+        if 1 <= len(args) <= 2 and args[0] in ("forward", "backward"):
+            return brain.move(*args)
+        return "Aufruf: move forward|backward [Meter]"
     actions = {
         "come": brain.come,
-        "table": lambda: brain.set_table(" ".join(args)),
         "release": lambda: brain.open_grip() if brain.state == "IDLE" and brain.robot.holding is None else brain.release(),
         "grip": brain.grip,
         "open": brain.open_grip,
@@ -53,15 +66,46 @@ def command(brain, line):
     if cmd in actions:
         return actions[cmd]()
     return (f"Befehle: {COMMANDS}\n"
-            f"Grad = erlaubte Abweichung von der radialen Lage (0 bis 90, Standard {DEFAULT_TOLERANCE_DEG:g}). "
+            f"Werkzeugtoleranz in Grad (0 bis 90, Standard {DEFAULT_TOLERANCE_DEG:g}). "
             f"Werkzeuge: {', '.join(TOOLS)}")
 
 
 def main():
     simulation = "--sim" in sys.argv
+    want_face = "--face" in sys.argv
+    want_voice = "--voice" in sys.argv and os.environ.get("CLANKI_VOICE", "1") != "0"
+    if want_face and "--full" in sys.argv:
+        raise SystemExit("--face zeigt das Gesicht, --full die Kamera. Wähle eine Monitoransicht.")
     if simulation and ("--full" in sys.argv or "--http" in sys.argv):
         raise SystemExit("--sim startet die Konsole, sim.py die grafische Simulation.")
+    with ExitStack() as stack:
+        audio = EmoteAudio()
+        if want_face or want_voice:
+            stack.enter_context(audio)
+        face = hotspot = screen = None
+        if want_face:
+            import pygame
+            from face_display import FacePlayer, open_face_screen
+
+            try:
+                face = FacePlayer()
+                screen = open_face_screen(face, full=True)
+            except pygame.error as error:
+                print(f"Gesichtsanzeige nicht verfügbar: {error}", flush=True)
+                face = None
+            else:
+                stack.callback(pygame.display.quit)
+                if not simulation:
+                    hotspot = stack.enter_context(HotspotMonitor())
+                face.draw(screen, "idle", hotspot_connected=hotspot.connected if hotspot else None)
+                pygame.display.flip()
+        run(stack, simulation, want_voice, audio, face, screen, hotspot)
+
+
+def run(stack, simulation, want_voice, audio, face, screen, hotspot):
     robot = FakeRobot() if simulation else RealRobot()
+    if not simulation:
+        stack.callback(robot.stop)
     voice = None
 
     def say(text):
@@ -76,9 +120,9 @@ def main():
 
     brain = Brain(robot, say=say)
     # CLANKI_VOICE=0 (z. B. in ~/.config/clanki.env): ohne ElevenLabs, Steuerung nur über Browser/Tastatur
-    if "--voice" in sys.argv and os.environ.get("CLANKI_VOICE", "1") != "0":
+    if want_voice:
         from voice import Voice
-        voice = Voice(brain, log=chat_log)
+        voice = Voice(brain, audio=audio, log=chat_log)
         voice.start()
     if "--http" in sys.argv:
         i = sys.argv.index("--http")
@@ -89,13 +133,14 @@ def main():
     device = "Simulation" if simulation else f"LiDAR: Modell {robot.lidar.info['model']}, {robot.lidar.health}"
     print(f"{device}. Tippe 'help'.", flush=True)
 
+    stopping = threading.Event()
+
     def read_input():
         for line in sys.stdin:
             if line.strip() == "quit":
                 brain.stop()
-                if not simulation:
-                    robot.stop()
-                os._exit(0)  # aus dem Eingabe-Thread heraus den ganzen Prozess beenden
+                stopping.set()
+                return
             if voice and not line.strip():
                 voice.wake()
             else:
@@ -116,17 +161,33 @@ def main():
         except cv2.error as e:  # kein Monitor/Desktop: ohne Vollbild weiter, Stream und Sprache laufen trotzdem
             print(f"Kein Bildschirm, ohne Vollbild weiter: {e}", flush=True)
             full = False
+    if face:
+        import pygame
     n = 0
-    while True:
+    while not stopping.is_set():
+        started = time.monotonic()
         brain.tick(TICK)
         if simulation:
             robot.step(TICK)
         n += 1
-        if full and n % 4 == 0:  # Bildschirm mit 5 Hz reicht
+        clip = brain.face
+        audio.face(clip)
+        if face:
+            force = False
+            for event in pygame.event.get():
+                if event.type == pygame.QUIT or (event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE):
+                    brain.stop()
+                    return
+                if event.type == pygame.WINDOWEXPOSED:
+                    force = True
+                if event.type == pygame.KEYDOWN and event.key == pygame.K_SPACE and voice:
+                    voice.wake()
+            if face.draw(screen, clip, force=force, hotspot_connected=hotspot.connected if hotspot else None):
+                pygame.display.flip()
+        elif full and n % 4 == 0:  # Bildschirm mit 5 Hz reicht
             cv2.imshow("Clanki", compose(robot))
             cv2.waitKey(1)
-        else:
-            time.sleep(TICK)
+        stopping.wait(max(0.0, TICK - (time.monotonic() - started)))
 
 
 if __name__ == "__main__":

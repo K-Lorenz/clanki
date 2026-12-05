@@ -12,20 +12,23 @@ import numpy as np
 import openwakeword
 import pyaudio
 from elevenlabs.client import ElevenLabs
-from elevenlabs.conversational_ai.conversation import ClientTools, Conversation, ConversationInitiationData
+from elevenlabs.conversational_ai.conversation import AudioInterface, ClientTools, Conversation, ConversationInitiationData
 from elevenlabs.conversational_ai.default_audio_interface import DefaultAudioInterface
 from openwakeword.model import Model
 
 from alignment import DEFAULT_TOLERANCE_DEG
+from voice_commands import VoiceCommands
+from emote_audio import FRAME_BYTES, RATE
 
 # "hey clanki" (selbst trainiert, siehe docs/entscheidungen.md); "hey jarvis" nur als Rückfall
 _OWN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models/hey_clanki.onnx")
 WAKEWORD = os.environ.get("CLANKI_WAKEWORD") or (_OWN if os.path.exists(_OWN) else os.path.join(
     os.path.dirname(openwakeword.__file__), "resources/models/hey_jarvis_v0.1.onnx"))
 THRESHOLD = 0.4  # Kalibrierknopf: 0.3 wenn echte Stimmen überhört werden (Test: 0 Fehlauslöser bis 0.3)
-STOP_WORDS = ("stopp", "stop", "halt")
 # Bei der Übergabe sofort loslassen, ohne Umweg übers Sprachmodell
-RELEASE = re.compile(r"\b(lass los|loslassen|los lassen|hab's|hab es|hab ich|hab sie|hab ihn|nimm weg|kannst loslassen)\b")
+RELEASE = re.compile(r"(?:(?:ok(?:ay)?|ja|bitte)[, ]+)*(?:lass los|loslassen|los lassen|"
+                     r"(?:ich )?(?:hab(?:e)?(?:'s|s| (?:es|sie|ihn))|hab ich)|"
+                     r"nimm weg|(?:du )?kannst loslassen)(?:[, ]+(?:bitte|danke|jetzt|cl[äa]nk[iy]))*")
 # Wegschicken ohne Umweg übers Sprachmodell: Session sofort zu. Dazu kurze Danksagungen ("Danke Clanki"),
 # aber nicht "Danke, bring mir noch …".
 DISMISS = re.compile(r"\b(tschüss|tschüs|tschau|ciao|bye|das war'?s|das wär'?s|passt schon|schon gut|nichts mehr|"
@@ -46,9 +49,55 @@ def load_env():
                 os.environ.setdefault(key.strip(), value.strip().strip('"\''))
 
 
+class FaceAudioInterface(AudioInterface):
+    def __init__(self, brain, audio):
+        self.brain = brain
+        self.audio = audio
+        self.mic = None
+        self.device = None
+
+    def start(self, input_callback):
+        def capture(data, _frames, timing, _status):
+            duration = len(data) / (RATE * FRAME_BYTES)
+            adc_time = timing["input_buffer_adc_time"]
+            elapsed = timing["current_time"] - adc_time if adc_time else duration
+            started = time.monotonic() - max(elapsed, duration)
+            input_callback(self.audio.filter_mic(data, started))
+            return None, pyaudio.paContinue
+
+        self.device = pyaudio.PyAudio()
+        try:
+            self.mic = self.device.open(format=pyaudio.paInt16, channels=1, rate=RATE,
+                                        input=True, frames_per_buffer=4000, stream_callback=capture)
+        except Exception:
+            self.stop()
+            raise
+
+    def stop(self):
+        try:
+            if self.mic is not None:
+                self.mic.close()
+                self.mic = None
+        finally:
+            if self.device is not None:
+                self.device.terminate()
+                self.device = None
+            self.interrupt()
+
+    def output(self, audio):
+        self.audio.speech(audio)
+
+    def interrupt(self):
+        self.audio.interrupt()
+        self.brain.speak_audio(0)
+
+
 class Voice:
-    def __init__(self, brain, log=print):
+    def __init__(self, brain, log=print, *, audio=None):
         self.brain, self.log = brain, log
+        self.mixer = audio
+        if audio:
+            audio.on_speech = brain.speak_audio
         load_env()
         self.client = ElevenLabs(api_key=os.environ["ELEVENLABS_API_KEY"])
         self.agent_id = os.environ["ELEVENLABS_AGENT_ID"]
@@ -87,6 +136,9 @@ class Voice:
             try:
                 pcm = b"".join(self.client.text_to_speech.convert(
                     self.voice_id, text=text, model_id=self.tts_model, output_format="pcm_16000"))
+                if self.mixer:
+                    self.mixer.speech(pcm)
+                    return
                 if self.conv is not None and self.audio is not None:
                     # Gespräch läuft: hinten an die Ausgabe des Agenten hängen, damit nie zwei Stimmen
                     # gleichzeitig sprechen (klang wie zwei Clankis)
@@ -101,34 +153,40 @@ class Voice:
                 self.log(f"(nicht gesprochen: {e}) {text}")
 
     def _tools(self):
-        b = self.brain
-        t = ClientTools()
-        t.register("bring_tool", lambda p: b.bring(p.get("tool", ""), p.get("tolerance_deg", DEFAULT_TOLERANCE_DEG)))
-        t.register("check_tool", lambda p: b.check_tool(p.get("tool", ""), p.get("tolerance_deg", DEFAULT_TOLERANCE_DEG)))
-        t.register("align_all", lambda p: b.align_all(p.get("tolerance_deg", DEFAULT_TOLERANCE_DEG)))
-        t.register("come_here", lambda p: b.come())
-        t.register("set_table", lambda p: b.set_table(p.get("level", "")))
-        t.register("set_arm_light", lambda p: b.set_arm_light(p.get("enabled")))
-        t.register("release", lambda p: b.release())
-        t.register("stop", lambda p: b.stop())
-        t.register("what_do_you_see", lambda p: b.describe())
-        return t
+        commands = VoiceCommands(self.brain)
+        self.commands = commands
+        tools = ClientTools()
+        for name in commands.handlers:
+            tools.register(name, lambda params, name=name: commands.tool(name, params))
+        return tools
 
     def _heard(self, text):
         self.log(f"Du: {text}")
+        conv = self.conv
+        def report_direct(result):
+            self.log(f"[Direktbefehl] {result}")
+            if conv is not None and self.conv is conv:
+                try:
+                    conv.send_contextual_update(f"[Direktbefehl bereits bearbeitet] {result}")
+                except RuntimeError as exc:
+                    self.log(f"Status ging nicht an den Agenten: {exc}")
+
+        if self.commands.heard(text, on_result=report_direct) is not None:
+            return
+
+        if self.commands.indirect:
+            return
         low = text.lower()
-        if any(w in low for w in STOP_WORDS):
-            self.brain.stop()  # ohne Umweg übers Sprachmodell
         # Das Mikro hängt oft Hintergrundgespräche davor: nur der letzte Satz zählt
         last = ([s for s in re.split(r"[.!?…]+", low) if s.strip()] or [""])[-1]
-        thanks = re.search(r"\b(danke|dankeschön|merci)\b", last) and len(last.split()) <= 4
+        thanks = re.fullmatch(r"(?:(?:ok(?:ay)?|ja|hab's)[, ]+)?(?:danke|dankeschön|merci)(?:[, ]+cl[äa]nk[iy])?", last.strip(" ,"))
         offering = self.brain.state == "HANDOVER" or getattr(self.brain.robot, "arm", None) == "handover"
-        if offering and RELEASE.search(last):
+        if offering and RELEASE.fullmatch(last.strip(" ,")):
             self.brain.release()
         if DISMISS.search(last) or thanks:
             conv = self.conv
             if self.brain.state in ("HANDOVER", "RELEASE"):
-                if "danke" in low:
+                if thanks or re.fullmatch(r"(?:danke|dankeschön)[, ]+(?:tschüss|tschüs|ciao)", last.strip(" ,")):
                     self.brain.release()  # "Danke" bei der Übergabe: loslassen, sobald man zugreifen konnte
                 # Gespräch erst nach der Übergabe beenden: "danke" kommt oft, bevor man das Werkzeug hat
                 self.log("(Gespräch endet nach der Übergabe)")
@@ -164,7 +222,10 @@ class Voice:
             try:
                 self._wait_for_wake()
                 self.log("Clanki hört zu …")
-                self.audio = DefaultAudioInterface()
+                self.brain.set_listening(True)
+                if self.mixer:
+                    self.mixer.wake(self.brain.face)
+                self.audio = FaceAudioInterface(self.brain, self.mixer) if self.mixer else DefaultAudioInterface()
                 self.conv = Conversation(
                     self.client, self.agent_id, requires_auth=True,
                     config=ConversationInitiationData(dynamic_variables={"greeting": random.choice(GREETINGS)}),
@@ -182,13 +243,20 @@ class Voice:
                 time.sleep(2)
             finally:
                 self.conv = self.audio = None
+                if hasattr(self, "commands"):
+                    self.commands.close()
+                self.brain.set_listening(False)
 
     def _wait_for_wake(self):
         pa = pyaudio.PyAudio()
         stream = pa.open(rate=16000, channels=1, format=pyaudio.paInt16, input=True, frames_per_buffer=1280)
         try:
             while not self.trigger.is_set():
-                frame = np.frombuffer(stream.read(1280, exception_on_overflow=False), dtype=np.int16)
+                data = stream.read(1280, exception_on_overflow=False)
+                if self.mixer:
+                    started = time.monotonic() - len(data) / (RATE * FRAME_BYTES)
+                    data = self.mixer.filter_mic(data, started)
+                frame = np.frombuffer(data, dtype=np.int16)
                 if max(self.wakeword.predict(frame).values()) > THRESHOLD:
                     break
         finally:
@@ -211,7 +279,7 @@ if __name__ == "__main__":
     call = lambda name, **p: tools[name][0](p)
     assert "hole" in call("bring_tool", tool="ratchet")
     assert "nicht auf dem Tisch" in call("bring_tool", tool="hammer")
-    assert "Unbekannte Höhe" in call("set_table", level="ganz oben")
+    assert "set_table" not in tools
     assert "ratchet" in call("what_do_you_see")
     for name in ("come_here", "release", "stop"):
         call(name)
@@ -224,7 +292,8 @@ if __name__ == "__main__":
     handlers["bring_tool"][0]({"tool": "pliers", "tolerance_deg": 0})
     dispatch.bring.assert_called_once_with("pliers", 0)
     ended = []
-    v = SimpleNamespace(brain=brain, log=lambda t: None, conv=SimpleNamespace(end_session=lambda: ended.append(1)))
+    v = SimpleNamespace(brain=brain, commands=VoiceCommands(brain), log=lambda t: None,
+                        conv=SimpleNamespace(end_session=lambda: ended.append(1), send_contextual_update=lambda _: None))
     Voice._heard(v, "Stopp, sofort!")
     assert brain.q.queue[-1] == ("stop", None) and not ended
     for text in ("Bring mir die Ratsche", "Danke, und jetzt bring mir noch die Zange", "Was ist das für ein Schraubenzieher?"):
@@ -237,7 +306,13 @@ if __name__ == "__main__":
     assert len(ended) == 8, ended
     Voice._heard(v, "Tschüss, sagt der Nachbar. Bring mir bitte die Ratsche")
     assert len(ended) == 8, "nur der letzte Satz zählt"
+    # Separate Übergabe nach Quittierung des vorherigen Stopps.
+    brain = Brain(FakeRobot(), say=lambda _: None)
     brain.state = "HANDOVER"
+    v.brain, v.commands = brain, VoiceCommands(brain)
+    for text in ("Bitte noch nicht loslassen", "Ich hab es fast", "Soll ich loslassen?", "Nein danke"):
+        Voice._heard(v, text)
+    assert brain.q.empty(), "Nur eine eindeutige Freigabe darf den Greifer öffnen"
     v._end_after_handover = lambda conv: ended.append("später")  # im Test nicht warten
     Voice._heard(v, "Danke, tschüss")
     assert brain.q.queue[-1] == ("release", None)

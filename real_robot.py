@@ -15,7 +15,7 @@ import time
 from typing import NamedTuple
 
 from alignment import ToolPose
-from robot import FIST_OFFER_RANGE_MM, TABLE_LEVELS, TOOLS
+from robot import FIST_OFFER_RANGE_MM, TOOLS
 
 
 class PickObservation(NamedTuple):
@@ -106,7 +106,6 @@ SLAM_HZ = 4.0       # Karten-Updates je Sekunde (jeder Scan = ~10/s fraß ein Vi
 FRONT_FPS = 5.0     # Personen-/Handerkennung je Sekunde (die Kamera liefert bis zu 30; 5 reicht fürs Folgen)
 DRIVE_V_MAX = 0.3   # m/s: Höchsttempo der echten Fahrbasis (Ablaufsteuerung plant mit bis zu 0,8)
 DRIVE_W_MAX = 1.0   # rad/s
-TABLE_SECONDS = 0.0  # so lange "fährt" der Tisch; 0, solange es keinen Hubtisch gibt (dann echte Rückmeldung)
 CORRECT_MAX = 0.04  # m: größte Korrektur aus dem Nachmessen per Kamera (sonst Fehlmessung)
 PICK_CAM_MARGIN = 0.15  # rad: Greifer nur so knapp vor "leer" -> zur Sicherheit mit der Kamera nachsehen
 PICK_CHECK_M = 0.03  # liegt das Werkzeug nach dem Greifen noch so nah an der alten Stelle: daneben gegriffen
@@ -171,7 +170,7 @@ class RealRobot:
                 log(f"RoArm-Suche: {e}")
             log(f"RoArm an {self.arm_dev.s.port}" if self.arm_dev else "Kein RoArm gefunden, Arm bleibt Platzhalter")
             load_table_height()
-        self.level, self.arm, self.holding = "low", "home", None
+        self.arm, self.holding = "home", None
         self.v = self.w = 0.0
         self._busy_until = 0.0
         self._person, self._person_stamp = None, 0.0
@@ -382,6 +381,10 @@ class RealRobot:
 
     # --- Aktoren (Platzhalter) ---
     # ponytail: Fahrbasis, Tisch und RoArm-M2 fehlen noch; hier deren Ansteuerung einsetzen
+    @property
+    def drive_available(self):
+        return self.base is not None
+
     def drive(self, v, w):
         if self.arm == "fistbump" or ARMCAL["loose"] or ARMCAL.get("teach_running") or ARMCAL.get("auto"):
             v, w = 0.0, 0.0
@@ -393,12 +396,6 @@ class RealRobot:
         self.v, self.w = v, w
         if self.base:
             self.base.drive(v, w)
-
-    def table(self, level):
-        assert level in TABLE_LEVELS, level
-        log(f"Tisch -> {level}")
-        self.level = level
-        self._hold(TABLE_SECONDS)
 
     def arm_nudge(self, name, nudge):
         # ponytail: Die Kapselbewegung braucht kalibrierte Kontaktpunkte und eine geprüfte Tischhöhe am RoArm.
@@ -1441,8 +1438,7 @@ oninput="sv.value=this.value"></label>
 <h4>Aufträge</h4><div class=actions>{tools}</div>
 <div class=actions><button data-cmd="come">Komm her</button><button data-cmd="grip">Greifen</button>
 <button data-cmd="release">Loslassen</button><button data-cmd="fistbump">Fistbump anbieten</button>
-<button class=secondary data-cmd="table handover">Tisch hoch</button>
-<button class=secondary data-cmd="table low">Tisch runter</button></div>
+</div>
 <p>Fistbump am echten Arm: Leeren Greifer mit freien Backen schließen, Hand zeigen und das Angebot starten.
 Nach „Fistbump bereit“ kannst du den stillstehenden Greifer antippen.</p>
 <p id=msg class=msg></p><p id=arm-status role=status></p></article></div>

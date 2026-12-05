@@ -67,7 +67,6 @@ class AlignmentCommandTests(unittest.TestCase):
         self.assertEqual(after.keys(), before.keys())
         self.assertEqual(after["pliers"], before["pliers"])
         self.assertTrue(all(abs(math.degrees(axis_error(p))) <= 12 + 1e-10 for p in after.values()))
-        self.assertEqual(self.robot.level, "low")
 
     def test_pre_pick_remeasures_and_uses_corrected_center_across_the_sideways_position(self):
         self.robot.rotate_tool("screwdriver", math.radians(78))
@@ -171,7 +170,6 @@ class AlignmentCommandTests(unittest.TestCase):
             self.assertIn("0 und 90", command(self.brain, line))
         self.tick()
         self.assertEqual(self.brain.state, "IDLE")
-        self.assertEqual(self.robot.level, "low")
 
 
 if __name__ == "__main__":

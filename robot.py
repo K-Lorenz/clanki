@@ -1,6 +1,6 @@
 """Robot-Schnittstelle (Team-Vertrag) + FakeRobot für die Simulation.
 
-Alle Methoden kehren sofort zurück; lange Aktionen (Tisch, Arm) laufen im
+Alle Methoden kehren sofort zurück; lange Armaktionen laufen im
 Hintergrund, `busy()` sagt, ob noch etwas läuft. Einheiten: m, rad, s.
 """
 import math
@@ -10,7 +10,6 @@ from typing import Protocol
 from alignment import Nudge, ToolPose
 
 TOOLS = ["screwdriver", "wrench", "t_wrench", "ratchet", "pump_pliers", "pliers"]
-TABLE_LEVELS = ["low", "grab", "handover"]
 FIST_OFFER_RANGE_MM = 450.0  # Kalibrierknopf: maximaler Handabstand für ein Angebot am stehenden Roboter
 FIST_CLEARANCE_MM = 150.0  # Kalibrierknopf: Abstand, vor dem die simulierte Annäherung endet
 
@@ -27,7 +26,7 @@ SIM_NUDGE_SECONDS = 1.2  # Dauer eines Kontakthubs in der Animation
 
 
 class Robot(Protocol):
-    level: str
+    drive_available: bool
     arm: str
     holding: str | None
     manual_grip: bool
@@ -41,7 +40,6 @@ class Robot(Protocol):
     def tool_poses(self) -> dict[str, ToolPose]: ...  # neue Beobachtung für den nächsten Stoß/Griff
     def arm_nudge(self, name: str, nudge: Nudge) -> bool: ...  # angenommen, Abschluss über busy()
     def cancel_nudge(self) -> None: ...
-    def table(self, level: str) -> None: ...  # einer von TABLE_LEVELS
     def set_arm_light(self, enabled: bool) -> None: ...
     def arm_light_state(self) -> dict[str, bool | None]: ...  # verfügbar und zuletzt gesendeter Schaltzustand
     def arm_pick(self, name: str, x: float, y: float) -> bool | None: ...  # False bei veralteter Greiffreigabe
@@ -66,6 +64,7 @@ def _ray_circle(ox, oy, dx, dy, cx, cy, r):
 
 
 class FakeRobot:
+    drive_available = True
     RADIUS = 0.3
     ROOM = (8.0, 6.0)
     CAM_FOV = math.radians(70)
@@ -79,7 +78,6 @@ class FakeRobot:
         self.active_nudge = None
         self.nudge_fraction = 0.0
         self.reset_tools()
-        self.level = "low"
         self.arm = "home"  # home | aligning | holding | handover
         self.holding = None
         self._busy_until = 0.0
@@ -123,11 +121,6 @@ class FakeRobot:
             return {name: pose for name, pose in self._camera_poses.items() if name in self.on_table}
         return {name: ToolPose(x, y, *self._tool_shapes[name]) for name, (x, y) in self.on_table.items()
                 if name in self._tool_shapes}
-
-    def table(self, level):
-        assert level in TABLE_LEVELS, level
-        self.level = level
-        self._hold(2.0)
 
     def set_arm_light(self, enabled: bool) -> None:
         if not isinstance(enabled, bool):

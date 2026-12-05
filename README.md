@@ -1,8 +1,8 @@
 # Clanki
 
-Fahrender Werkstatt-Companion, gebaut in einem 47-h-Robotik-Hackathon: *„Hey Clanki, bring mir die Ratsche“* → Clanki greift das Werkzeug vom Tisch, fährt zu dir, hebt den Tisch und reicht es dir.
+Fahrender Werkstatt-Companion, gebaut in einem 47-h-Robotik-Hackathon: *„Hey Clanki, bring mir die Ratsche“* → Clanki greift das Werkzeug vom Tisch, fährt zu dir und reicht es dir.
 
-Sprache → Ablaufsteuerung → Roboter. Bis die Hardware da ist, läuft alles gegen `FakeRobot` in einer 2D-Simulation.
+Sprache → Ablaufsteuerung → Roboter. Der Pi verwendet Fahrbasis, LiDAR, Kameras und RoArm. Dieselben Aufträge lassen sich mit `FakeRobot` simulieren.
 Hardware: Raspberry Pi 5 + AI HAT+ (Hailo-8), 2 × 120°-Kamera, LiDAR, Waveshare RoArm-M2. Warum was so ist: [`docs/entscheidungen.md`](docs/entscheidungen.md).
 
 ## Loslegen
@@ -19,17 +19,17 @@ uv run sim.py              # Simulation, Steuerung per Tastatur
 | `brain.py` | Zustandsautomat; `uv run brain.py` = Selbsttest |
 | `sim.py` | 2D-Fenster; `uv run sim.py` (Tastatur), `--voice`, `--cam SRC` (echte Tischerkennung) |
 | `voice.py` | Wake-Word + ElevenLabs-Agent mit Client-Tools; `uv run voice.py` = Selbsttest ohne ElevenLabs |
-| `setup_agent.py` | legt den ElevenLabs-Agenten per API an |
+| `setup_agent.py` | konfiguriert den ElevenLabs-Agenten und seine Werkzeuge |
 | `vision.py` | Person (YOLOE), Live-Ansicht, Tisch-Kalibrierung; `uv run vision.py test` |
 | `table.py` | Werkzeuge: OpenCV trennt sie vom hellen Tisch, DINOv2 erkennt sie an angelernten Vorlagen |
 | `lidar.py` | RPLIDAR C1 → Robot-Scan (72 Sektoren, 0 = vorn, links +); `uv run lidar.py` = Live-Abstände |
-| `real_robot.py` | echter Roboter: LiDAR, Kameras; Fahrbasis/Tisch/Arm noch Platzhalter |
+| `real_robot.py` | echter Roboter: LiDAR, Kameras; Fahrbasis und RoArm mit Geräteerkennung |
 | `slam.py` | Selbstortung nur mit dem LiDAR: Rasterkarte + eigene Position; `uv run slam.py test` (simulierter Raum) |
 | `base.py` | Fahrbasis: zwei STS3215-Bus-Servos als Antriebsräder (Radmodus, Notbremse ohne Befehl); `uv run base.py test` = Selbsttest |
 | `roarm.py` | Waveshare RoArm-M2 per USB (JSON, Befehle aus dem Firmware-Quelltext); `uv run roarm.py` = Arm suchen + Position |
 | `run.py` | Clanki auf dem Pi: `uv run run.py` (Tippbefehle) oder `--voice` |
 
-Wer Fahrbasis/Tisch/Arm baut, implementiert nur die Methoden aus `Robot` in `robot.py`.
+Wer Fahrbasis oder Arm anbindet, implementiert nur die Methoden aus `Robot` in `robot.py`.
 
 ## Werkzeuge vor dem Greifen ausrichten
 
@@ -45,13 +45,21 @@ Die [Animation](docs/tool-alignment.gif) zeigt eine um 90° verdrehte Ratsche. I
 
 Im Fenster von `uv run sim.py` holt **4** die anfangs quer liegende Ratsche. **Umschalt+1** bis **Umschalt+6** verdrehen einzelne Werkzeuge um 30°. **A** richtet den Tisch mit der Standardtoleranz aus. Die Simulation nimmt freien Platz und einen festen Stützkontakt an. Auf dem Pi liefert die kalibrierte Tischkamera die gemessene Lage. Die Ausrichtbewegung am echten RoArm erfordert noch eine kalibrierte Ansteuerung.
 
+## Direkte Sprachbefehle und Gesicht
+
+Nach „Hey Clanki“ löst der Client eindeutige Anweisungen beim Eintreffen des ElevenLabs-Transkripts aus. „Stopp“ und „Halt“ brechen Fahrbefehle ab. „Links“ und „rechts“ drehen standardmäßig um 90°. „Dreh dich 45 Grad nach rechts“ gibt einen eigenen Winkel vor. „Vorwärts“ und „rückwärts“ fahren standardmäßig 25 cm; auch „Fahr 40 cm rückwärts“ ist möglich. Der zulässige Bereich reicht bis 360° bzw. 1 m je Auftrag. Die Basis schätzt die Bewegung aus Geschwindigkeit und Fahrzeit. Radschlupf beeinflusst die tatsächlich erreichte Strecke und den Winkel.
+
+„Licht an“ schaltet die Armlampe und zeigt die leuchtende Glühbirne. „Licht aus“ schaltet die Lampe aus. „Gib mir einen Fistbump“ fordert das stationäre Angebot am Greifer an. Der Gesichtsausdruck begleitet den Versuch. Die Tischplatte ist fest.
+
+Die 23 Gesichter liegen als vorgerenderte Bildbögen in `faces/`. Die Anzeige liest nur den gerade gewählten Clip und spielt ihn auf einer logischen Fläche von 320 × 192 Pixeln mit 10 Bildern pro Sekunde ab. Unveränderte Bilder überspringt sie. Bei Software-Skalierung verwendet sie einen begrenzten Bildpuffer (bis 16 MiB für den aktuellen Clip). Bei Hotspot-Ausfall erscheint das rote WLAN-Symbol in der oberen rechten Ecke.
+
 ## ElevenLabs-Agent einrichten
 
 Key holen (meldet dich im Browser an und schreibt ihn nach `.env`), dann Agent anlegen:
 
 ```
 npx -y @elevenlabs/cli@latest onboard init   # API-Key -> .env
-uv run setup_agent.py                         # legt den Agenten an, hängt ELEVENLABS_AGENT_ID an .env
+uv run setup_agent.py                         # aktualisiert den konfigurierten Agenten oder legt einen neuen an
 uv run sim.py --voice
 ```
 
@@ -64,10 +72,10 @@ Linux braucht für PyAudio `portaudio` (Arch: `sudo pacman -S portaudio`).
 
 ## Auf dem Raspberry Pi 5 + AI HAT+
 
-Raspberry Pi OS 64-bit (Trixie), `sudo apt install hailo-all portaudio19-dev pipewire-alsa` (ohne pipewire-alsa sieht PyAudio weder Mikro noch Bluetooth-Lautsprecher), dann:
+Der Benutzerdienst erwartet diese Programmversion in `~/clanki`. Beim Aktualisieren die vorhandenen Gerätewerte in `~/.config/clanki.env`, die ElevenLabs-Konfiguration in `.env` und die Kalibrierdateien `calib.json` und `calib_front.json` übernehmen. Auf Raspberry Pi OS 64-bit (Trixie) installiert `sudo apt install hailo-all portaudio19-dev pipewire-alsa` die Systembibliotheken. Im Release-Verzeichnis:
 
 ```
-git clone https://github.com/K-Lorenz/clanki && cd clanki
+cd ~/clanki
 uv venv --python /usr/bin/python3 --system-site-packages   # Hailo + picamera2 kommen aus apt
 UV_PYTHON=/usr/bin/python3 uv sync
 ```
@@ -75,10 +83,12 @@ UV_PYTHON=/usr/bin/python3 uv sync
 Clanki komplett starten (Sprache, Stream unter `http://<pi>:8080`, Vollbild am Monitor):
 
 ```
-CLANKI_TABLE_CAM=0 uv run run.py --voice --http 8080 --full
+CLANKI_TABLE_CAM=0 uv run run.py --voice --http 8080 --face
 ```
 
-Autostart beim Hochfahren (startet nach Absturz neu): `deploy/install-autostart.sh`.
+Für Sprachbetrieb muss `CLANKI_VOICE=1` in der Umgebung des Dienstes gelten (Standard). Der Dienst liest die Geräteeinstellungen aus `~/.config/clanki.env`. Die Variante `--full` zeigt die Kameradiagnose.
+
+Beim Deployment mit `uv run setup_agent.py` die Sprachwerkzeuge des vorhandenen ElevenLabs-Agenten aktualisieren. `deploy/install-autostart.sh` installiert die mitgelieferte Unit. Einen bereits laufenden Dienst mit `systemctl --user restart clanki` auf die neue Version umstellen.
 Anhalten, z. B. für Tests von Hand: `systemctl --user stop clanki`; mitlesen: `journalctl --user -u clanki -f`.
 Geräte-Einstellungen (Kameras, Lautsprecher) in `~/.config/clanki.env`.
 

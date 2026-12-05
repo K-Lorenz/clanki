@@ -13,7 +13,7 @@ Environment=DISPLAY=:0 WAYLAND_DISPLAY=wayland-0 QT_QPA_PLATFORM=xcb
 ExecStartPre=/bin/sh -c 'for i in $(seq 60); do [ -S "$XDG_RUNTIME_DIR/wayland-0" ] && exit 0; sleep 1; done; exit 0'
 # Bluetooth-Lautsprecher verbinden, Fehler ignorieren (dann eben ohne Ton)
 ExecStartPre=-/bin/sh -c 'for d in $CLANKI_SPEAKER $CLANKI_HEADSET; do bluetoothctl connect "$d"; done'
-ExecStart=%h/clanki/.venv/bin/python run.py --voice --http 8080 --full
+ExecStart=%h/clanki/.venv/bin/python run.py --voice --http 8080 --face
 Restart=always
 RestartSec=5
 
