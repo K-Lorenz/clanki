@@ -14,7 +14,8 @@ TABLE_LEVELS = ["low", "grab", "handover"]
 class Robot(Protocol):
     def drive(self, v: float, w: float) -> None: ...  # m/s vorwärts, rad/s links
     def scan(self) -> list[tuple[float, float]]: ...  # LiDAR: [(winkel, distanz)], 0 = vorn
-    def person(self) -> tuple[float, float] | None: ...  # Vorderkamera: (winkel, distanz) oder None
+    def person(self) -> tuple[float, float] | None: ...  # verfolgte Person: (winkel, distanz) oder None
+    def lock_person(self, bearing: float | None = None) -> bool: ...  # neues Ziel: nächste Person bzw. die in Richtung bearing
     def tools(self, max_age: float = 0) -> dict[str, tuple[float, float]]: ...  # Tischkamera: name -> (x, y) in Arm-Koordinaten; max_age: so alt (s) darf ein gemerktes Ergebnis sein
     def table(self, level: str) -> None: ...  # einer von TABLE_LEVELS
     def arm_pick(self, name: str, x: float, y: float) -> None: ...
@@ -77,6 +78,9 @@ class FakeRobot:
         d = math.hypot(dx, dy)
         b = _wrap(math.atan2(dy, dx) - self.th)
         return (b, d) if abs(b) < self.CAM_FOV / 2 and d < 6 else None
+
+    def lock_person(self, bearing=None):
+        return True  # die Sim kennt nur eine Person
 
     def tools(self, max_age=0):
         return dict(self.on_table)

@@ -31,6 +31,7 @@ Ein durchgehender Ablauf: *„Hey Clanki, bring mir die Ratsche.“* → Clanki 
 | Selbstortung | eigenes LiDAR-SLAM (`slam.py`): Rasterkarte 5 cm, Scan-Matching grob → fein, ohne Radsensoren | am echten Raum getestet: Karte sauber, Pose folgt. Ohne Odometrie nur langsame Bewegung; kein Loop-Closure |
 | Tempo | 0,8 m/s frei, ab 1,5 m abbremsen, Stopp bei 0,4 m, Hardware-Not-Aus | schnell genug für die Demo, vertretbar neben Menschen |
 | Nutzer-Ortung | Kamera (Richtung) + LiDAR (Abstand) | WLAN/BLE-RSSI ist in Hallen 2–5 m ungenau und springt |
+| Wen er verfolgt | eine Ziel-Person in Kartenkoordinaten: aufgeschaltet beim Wecken (nächste Person im Bild) oder per Klick ins Vorderbild; der LiDAR hält sie als personenschmale Echo-Gruppe, auch außerhalb des Bilds, die Kamera springt nur ein | „größte Person im Bild“ wechselte das Ziel, sobald jemand Näheres vorbeilief. Grenze: kreuzen sich zwei Personen dicht, kann der LiDAR tauschen |
 | Person erkennen | YOLO auf dem Hailo (Klasse „person“) | am Laptop vorerst YOLOE mit Text-Prompt „person“ |
 | Werkzeuge erkennen | OpenCV trennt sie vom hellen Tisch, DINOv2 erkennt sie an angelernten Vorlagen (`table.py`) | YOLOE mit Text-Prompts verwechselte die ähnlichen Werkzeuge (rot-schwarze Griffe), YOLOE mit Bild-Prompts ebenso; DINOv2-Wiedererkennung: 20/21 richtig |
 | Werkzeuge ablegen | flach, ohne Berührung, in markierter Zone, radial zur Arm-Basis | Bin-Picking aus einer Kiste ist in 47 h unrealistisch |

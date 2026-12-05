@@ -158,6 +158,7 @@ class Voice:
         while True:
             try:
                 self._wait_for_wake()
+                self.brain.wake()
                 self.log("Clanki hört zu …")
                 self.audio = DefaultAudioInterface()
                 self.conv = Conversation(

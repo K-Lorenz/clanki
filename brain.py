@@ -78,6 +78,10 @@ class Brain:
         self.q.put(("bring", tool))
         return f"Okay, ich hole {tool}."
 
+    def wake(self):
+        """Aufgeweckt: wer gerade vorn steht (meist wer gerufen hat), wird ab jetzt verfolgt."""
+        self.robot.lock_person()
+
     def come(self):
         if self.robot.arm == "handover":  # Arm ausgestreckt mit Werkzeug: nicht losfahren (Hintergrund-"komm her")
             return "Ich halte dir das Werkzeug schon hin. Sag 'lass los', wenn du es hast."

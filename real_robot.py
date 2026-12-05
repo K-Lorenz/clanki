@@ -22,11 +22,15 @@ FRONT_HFOV = float(os.environ.get("CLANKI_FRONT_HFOV", 110 if FRONT_CAM.startswi
 CALIB_FRONT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "calib_front.json")  # aus `calibrate`
 FRONT_OFFSET = 0.0  # Grad; Verdrehung Kamera gegen LiDAR (links positiv), kommt aus calib_front.json
 PERSON_STALE = 0.8   # s; ältere Personenerkennung zählt nicht (bei 5 Bildern/s kommt alle 0,2 s eine)
-# Ganz nah sieht die Kamera nur noch Bauch/Beine und erkennt keine Person mehr: dann mit dem LiDAR weiterverfolgen
-TRACK_FROM = 1.5     # m: nur so nah übernimmt der LiDAR
-TRACK_STEP = 0.4     # m: so weit darf die Person zwischen zwei Abfragen springen
-TRACK_WIN = math.radians(25)  # Suchfenster um die letzte Richtung
-TRACK_MAX = 30.0     # s ohne Kamera, dann zählt es nicht mehr (sonst hält er irgendwann einen Stuhl für dich)
+# Ziel = eine Person (wer weckt oder im Web-UI angeklickt wird), in Kartenkoordinaten. Der LiDAR hält sie fest,
+# auch außerhalb des Kamerabilds; die Kamera schaltet nur auf und springt ein, wenn der LiDAR sie nicht findet.
+TRACK_STEP = 0.4     # Kalibrierknopf: m, so weit darf die Person zwischen zwei Scans springen
+TRACK_SPEED = 1.5    # m/s Gehtempo: je länger ohne Treffer, desto weiter wird gesucht
+TRACK_LOST = 3.0     # s ohne Treffer, dann ist das Ziel weg (Ablaufsteuerung sucht neu)
+GROUP_GAP = 0.15     # Kalibrierknopf: m Lücke zwischen LiDAR-Echos, ab der eine neue Gruppe anfängt
+PERSON_WIDTH = 0.6   # Kalibrierknopf: breitere Echo-Gruppen sind Wand/Möbel, keine Person (Bein ~0,1, Rumpf ~0,4)
+CAM_MATCH = 0.8      # m: Kamera-Person so nah am Ziel ist das Ziel; andere Personen im Bild zählen nicht
+CLICK_WIN = math.radians(15)  # Klick im Web-UI: Person höchstens so weit neben der Klickrichtung
 FUSE_WIDTH = math.radians(10)  # Kalibrierknopf: LiDAR-Sektor um die Kamera-Richtung, aus dem der Abstand kommt
 
 
@@ -40,14 +44,35 @@ def fuse(bearing, cam_dist, scan, width=FUSE_WIDTH, ratio=2.0, cut=False):
     return min(near) if near else cam_dist
 
 
-def track(last, scan):
-    """Kamera hat die Person verloren: nächstes LiDAR-Echo nahe der letzten Position, oder None."""
-    if not last or last[1] > TRACK_FROM:
-        return None
-    b0, d0 = last
-    near = [(a, d) for a, d in scan if d > 0 and abs(math.remainder(a - b0, 2 * math.pi)) <= TRACK_WIN / 2
-            and abs(d - d0) <= TRACK_STEP]
-    return min(near, key=lambda p: abs(p[1] - d0) + 0.3 * abs(math.remainder(p[0] - b0, 2 * math.pi))) if near else None
+def to_world(pose, bearing, dist):
+    x, y, th = pose
+    return x + dist * math.cos(th + bearing), y + dist * math.sin(th + bearing)
+
+
+def to_robot(pose, xy):
+    x, y, th = pose
+    return math.remainder(math.atan2(xy[1] - y, xy[0] - x) - th, 2 * math.pi), math.dist(xy, (x, y))
+
+
+def groups(points, pose):
+    """LiDAR-Punkte [(winkel, distanz)] -> Mitten (x, y) der Echo-Gruppen, die schmal genug für eine Person sind."""
+    xy = [to_world(pose, a, d) for a, d in sorted(points) if d > 0]
+    out, cur = [], xy[:1]
+    for p in xy[1:] + [None]:
+        if p and math.dist(cur[-1], p) <= GROUP_GAP:
+            cur.append(p)
+            continue
+        if cur and math.dist(cur[0], cur[-1]) <= PERSON_WIDTH:
+            out.append((sum(q[0] for q in cur) / len(cur), sum(q[1] for q in cur) / len(cur)))
+        cur = [p]
+    return out
+
+
+def track(target, points, pose, reach):
+    """Ziel (x, y) in der Karte im neuen Scan wiederfinden: nächste personenschmale Echo-Gruppe in Reichweite, oder None.
+    ponytail: gehen zwei Personen dicht aneinander vorbei, kann er tauschen; dann hilft nur neu aufschalten."""
+    near = [g for g in groups(points, pose) if math.dist(g, target) <= reach]
+    return min(near, key=lambda g: math.dist(g, target), default=None)
 
 
 def lidar_hand(points, bearing, win=None):
@@ -160,10 +185,11 @@ class RealRobot:
         self.level, self.arm, self.holding = "low", "home", None
         self.v = self.w = 0.0
         self._busy_until = 0.0
-        self._person, self._person_stamp = None, 0.0
-        self._track = None  # (winkel, distanz) zuletzt, für die LiDAR-Verfolgung aus der Nähe
+        self._people, self._people_stamp = [], 0.0  # alle Personen im letzten Kamerabild
+        self._target, self._target_t, self.target_by = None, 0.0, None  # Ziel (x, y) in der Karte, zuletzt gesehen, von wem
+        self._target_lock = threading.Lock()
         self._hand = None  # ((x, y) Pixel, (h, w) Bild, zeitpunkt) der ausgestreckten Hand (Vorderkamera)
-        self.front_person = None  # Erkennung der Hauptperson (nächste per LiDAR), für die Anzeige
+        self.front_person = None  # Erkennung der Hauptperson (das Ziel), für die Anzeige
         self._arm_lock = threading.Lock()
         if self.arm_dev:  # Arm beim Start aus dem Kamerabild
             threading.Timer(0.5, lambda: self._arm_job(lambda a: a.rest(), 0)).start()
@@ -188,15 +214,52 @@ class RealRobot:
     def scan(self):
         return self.lidar.scan()
 
+    def _seen(self, pose):
+        """Personen im Kamerabild -> [(winkel, (x, y))]; Abstand aus dem LiDAR, wo er passt."""
+        if time.monotonic() - self._people_stamp > PERSON_STALE:
+            return []
+        scan, out = self.scan(), []
+        for b, d, cut in self._people:
+            b += math.radians(FRONT_OFFSET)
+            out.append((b, to_world(pose, b, fuse(b, d, scan, cut=cut))))
+        return out
+
     def person(self):
-        age = time.monotonic() - self._person_stamp
-        if self._person is not None and age <= PERSON_STALE:
-            bearing, cam_dist, cut = self._person
-            bearing += math.radians(FRONT_OFFSET)
-            self._track = (bearing, fuse(bearing, cam_dist, self.scan(), cut=cut))
-            return self._track
-        self._track = track(self._track, self.scan()) if age <= TRACK_MAX else None
-        return self._track
+        """Das Ziel (winkel, distanz) im Roboter oder None. Ohne Ziel wird die nächste Person im Bild zum Ziel."""
+        with self._target_lock:
+            now, pose = time.monotonic(), self.slam.pose
+            seen = [xy for _, xy in self._seen(pose)]
+            if self._target is None:
+                if seen:
+                    self._target, self._target_t, self.target_by = min(seen, key=lambda p: math.dist(p, pose[:2])), now, "Kamera"
+            else:
+                reach = TRACK_STEP + TRACK_SPEED * (now - self._target_t)
+                hit = track(self._target, self.lidar.points, pose, reach)
+                by = "LiDAR"
+                if hit is None:
+                    hit = min((p for p in seen if math.dist(p, self._target) <= CAM_MATCH),
+                              key=lambda p: math.dist(p, self._target), default=None)
+                    by = "Kamera"
+                if hit:
+                    self._target, self._target_t, self.target_by = hit, now, by
+                elif now - self._target_t > TRACK_LOST:
+                    self._target = self.target_by = None
+            return to_robot(pose, self._target) if self._target else None
+
+    def lock_person(self, bearing=None):
+        """Neues Ziel. Ohne Richtung (Aufwecken): die nächste Person, die die Kamera sieht.
+        Mit Richtung (Klick ins Kamerabild): die Person dort. -> False, wenn dort niemand ist (Ziel bleibt)."""
+        with self._target_lock:
+            if bearing is None:
+                self._target = self.target_by = None
+                return True
+            pose = self.slam.pose
+            near = [(abs(math.remainder(b - bearing, 2 * math.pi)), xy) for b, xy in self._seen(pose)]
+            near = [n for n in near if n[0] <= CLICK_WIN]
+            if not near:
+                return False
+            self._target, self._target_t, self.target_by = min(near)[1], time.monotonic(), "Klick"
+            return True
 
     def tools(self, max_age=0):
         """Tischkamera auf Anfrage (~1–2 s auf dem Pi): name -> (x, y) in Arm-Koordinaten.
@@ -308,15 +371,20 @@ class RealRobot:
                 except Exception as e:
                     log(f"Neuverbindung gescheitert: {e}")
                 continue
-            # Hauptperson = die nächste: Abstand je erkannter Person per LiDAR in ihrer Richtung. Danach zählt nur
-            # noch sie - alle anderen fliegen raus (keine Hand-, Karten- oder Anzeige-Arbeit für sie)
-            scan = self.scan()
-            chosen = vision.choose_person(dets, frame.shape, lambda q: fuse(
-                q[0] + math.radians(FRONT_OFFSET), q[1], scan, cut=q[2]))
+            # Hauptperson = das Ziel (person()), ohne Ziel die nächste: Abstand je erkannter Person per LiDAR in ihrer
+            # Richtung. Danach zählt nur noch sie - alle anderen fliegen raus (keine Hand-, Karten- oder Anzeige-Arbeit)
+            scan, off, target = self.scan(), math.radians(FRONT_OFFSET), self._target
+            people = [vision.person_of(d, frame.shape) for d in dets if d["name"] == "person"]
+            self._people, self._people_stamp = people, time.monotonic()  # alle, fürs Aufschalten und den Klick
+            dist = lambda q: fuse(q[0] + off, q[1], scan, cut=q[2])
+            if target:
+                dist = lambda q, near=dist: math.dist(to_world(self.slam.pose, q[0] + off, near(q)), target)
+            chosen = vision.choose_person(dets, frame.shape, dist)
+            if chosen and target and dist(chosen[1]) > CAM_MATCH:
+                chosen = None  # im Bild ist nur jemand anderes
             dets = [d for d in dets if d["name"] != "person" or (chosen and d is chosen[0])]
             self.front_view = (frame, dets, v)  # nur für die Live-Anzeige
             if chosen:
-                self._person, self._person_stamp = chosen[1], time.monotonic()
                 self.front_person = chosen[0]  # für die Anzeige
             hd = vision.main_hand(dets, chosen[0] if chosen else None)
             if hd:
@@ -602,7 +670,10 @@ def compose(robot):
         vision.draw(img, dets, v, main)
     else:
         img = np.zeros((480, 640, 3), np.uint8)
-    who = f"Person {math.degrees(p[0]):+4.0f} Grad in {p[1]:.2f} m" if p else "keine Person"
+    who = f"Ziel ({robot.target_by}) {math.degrees(p[0]):+4.0f} Grad in {p[1]:.2f} m" if p else "kein Ziel"
+    if p and abs(p[0] - math.radians(FRONT_OFFSET)) < vision.CAM_HFOV / 2:  # Ziel im Bild markieren
+        x = int(img.shape[1] / 2 * (1 - (p[0] - math.radians(FRONT_OFFSET)) / (vision.CAM_HFOV / 2)))
+        cv2.line(img, (x, 0), (x, img.shape[0]), (0, 220, 255), 3)
     cv2.putText(img, who, (10, 55), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 220, 255), 2)
     if CAL_STATUS["text"]:
         cv2.putText(img, CAL_STATUS["text"], (10, 90), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 120, 255), 2)
@@ -1003,7 +1074,9 @@ def teach_save(robot, form):
 
 
 PAGE = html("Stream", """<div class=cams>
-<article><header><strong>Vorn</strong></header><img src="/front" alt="Vorderkamera"></article>
+<article><header><strong>Vorn</strong><small class=hint>Person anklicken = ihr folgen</small></header>
+<img src="/front" alt="Vorderkamera" style="cursor:crosshair"
+ onclick="fetch('/lock?x=' + event.offsetX / this.clientWidth)"></article>
 <article><header><strong>Tisch</strong></header><img src="/table" alt="Tischkamera"></article>
 <article><header><strong>Karte</strong><a href="/map/reset" class=secondary>neu anfangen</a></header>
 <img class=pixel src="/map" alt="Karte"></article></div>
@@ -1160,9 +1233,20 @@ def serve(robot, port, wake=None, stop=None, command=None, abort=None):
                 self.end_headers()
                 self.wfile.write(body)
                 return
+            if url.path == "/lock":  # Klick ins Vorderbild (x = 0..1 der Bildbreite): dieser Person folgen
+                import vision
+                try:
+                    bearing = vision.bearing(float(parse_qs(url.query)["x"][0]), 1.0) + math.radians(FRONT_OFFSET)
+                    found = robot.lock_person(bearing)
+                except (KeyError, ValueError):
+                    found = False
+                self.send_response(204 if found else 404)
+                self.end_headers()
+                return
             if self.path == "/map/reset":  # neue Karte, aktuelle Stelle wird (0, 0)
                 from slam import Slam
                 robot.slam = Slam()
+                robot.lock_person()  # Ziel steht in alten Kartenkoordinaten
                 self.send_response(303)
                 self.send_header("Location", "/")
                 self.end_headers()
@@ -1401,11 +1485,24 @@ elif __name__ == "__main__":
     assert fuse(0.0, 6.0, scan) == 6.0                     # 1,2 m passt nicht zu ~6 m: Hindernis davor, ignorieren
     assert abs(fuse(0.0, 3.4, [(0.0, 0.6)], cut=True) - 0.6) < 1e-9  # nah, nur Bauch im Bild: LiDAR gilt
     assert fuse(0.0, 3.4, [(0.0, 0.6)]) == 3.4             # ganze Person im Bild: 0,6 m wäre etwas davor
-    # LiDAR-Verfolgung aus der Nähe: folgt der Person, nicht der Wand dahinter, und lässt los, wenn sie weg ist
-    room = [(math.radians(a), 3.0) for a in range(-180, 180, 5)]
-    assert track((0.0, 0.8), room + [(math.radians(5), 0.7)]) == (math.radians(5), 0.7)
-    assert track((0.0, 0.8), room) is None
-    assert track((0.0, 2.5), room + [(0.0, 2.5)]) is None  # weit weg: das kann die Kamera
+    # LiDAR-Verfolgung in der Karte: personenschmale Echo-Gruppe, nicht die Wand; eigene Drehung rausgerechnet
+    def blob(x, y, r=0.15):  # Rumpf als Punktbogen aus Sicht des Roboters im Ursprung
+        b, d = math.atan2(y, x), math.hypot(x, y)
+        return [(b + k * r / d / 4, d) for k in range(-4, 5)]
+    wall = [(math.atan2(y / 100, 3.0), math.hypot(3.0, y / 100)) for y in range(-300, 300, 3)]  # Wand x = 3 m
+    def scene(*blobs):  # wie ein echter Scan: Personen verdecken die Wand dahinter
+        pts = [p for bl in blobs for p in bl]
+        return pts + [w for w in wall if not any(abs(w[0] - p[0]) < 0.02 for p in pts)]
+    me = (2.0, 0.0)
+    near = track(me, scene(blob(2.1, 0.1), blob(1.5, -1.0)), (0, 0, 0), 0.4)
+    assert near and math.dist(near, (2.1, 0.1)) < 0.05, near  # die nahe Person, nicht die andere
+    assert track((2.9, 0.0), wall, (0, 0, 0), 0.4) is None     # Wand ist keine Person
+    assert track(me, scene(blob(1.5, -1.0)), (0, 0, 0), 0.4) is None  # weg -> loslassen
+    turned = (0.0, 0.0, math.radians(90))                     # Roboter hat sich nach links gedreht
+    seen = [(a - turned[2], d) for a, d in blob(2.1, 0.1)]    # dieselbe Person, jetzt rechts im Scan
+    assert math.dist(track(me, seen, turned, 0.4), (2.1, 0.1)) < 0.05
+    b, d = to_robot(turned, to_world(turned, 0.3, 2.0))
+    assert abs(b - 0.3) < 1e-9 and abs(d - 2.0) < 1e-9
     # Hand -> Übergabepunkt. Kamera vor dem Arm, gleiche Blickrichtung: Hand mittig im Bild, 0,6 m vor der Kamera
     # -> geradeaus vor dem Arm, in die Reichweite geklemmt; Hand rechts im Bild -> Arm nach rechts (y < 0)
     from types import SimpleNamespace
