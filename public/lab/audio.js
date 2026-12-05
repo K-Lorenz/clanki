@@ -10,6 +10,11 @@ const CUE_NAMES = [
   "worried", "surprised", "sleepy", "stopped", "offering", "picking",
 ];
 
+export function cueForFace(clip) {
+  if (clip === 'listening') return 'wake';
+  return CUE_NAMES.includes(clip) ? clip : null;
+}
+
 function pcmBytes(value) {
   if (typeof value === "string") {
     const data = atob(value);

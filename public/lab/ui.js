@@ -1,4 +1,5 @@
-import { createSession } from './session.js';
+import { createSession, cueForFace } from './session.js';
+import { createGallery } from './gallery.js';
 
 const byId = id => document.getElementById(id);
 const canvas = byId('face');
@@ -26,6 +27,8 @@ let sending = false;
 let samplePending = false;
 let currentClip = 'idle';
 let manifest;
+let gallery;
+let selectedTab;
 let clipStart = performance.now();
 let paintedFrame = '';
 const images = new Map();
@@ -36,9 +39,11 @@ function icon(button, name) {
 }
 
 function showError(message) {
-  const box = byId('error');
-  box.textContent = message instanceof Error ? message.message : String(message ?? '');
-  box.hidden = !box.textContent;
+  for (const id of ['error', 'gallery-error']) {
+    const box = byId(id);
+    box.textContent = message instanceof Error ? message.message : String(message ?? '');
+    box.hidden = !box.textContent;
+  }
 }
 
 function setFrame(clip) {
@@ -49,7 +54,7 @@ function setFrame(clip) {
 }
 
 function drawFace(now = performance.now()) {
-  if (!manifest || !context || document.hidden) return;
+  if (!manifest || !context || document.hidden || selectedTab === 'emotes') return;
   const clip = Object.hasOwn(manifest.clips, currentClip) ? currentClip : 'idle';
   const info = manifest.clips[clip];
   if (byId('emotion').textContent !== info.label) {
@@ -80,9 +85,11 @@ async function loadFace() {
     const response = await fetch('faces/manifest.json');
     if (!response.ok) throw new Error();
     manifest = await response.json();
+    updateGallery();
     drawFace();
     setInterval(() => drawFace(), 1000 / manifest.fps);
   } catch {
+    byId('gallery').replaceChildren();
     showError('Die Gesichtsanzeigen konnten nicht geladen werden. Lade die Seite bitte neu.');
   }
 }
@@ -168,6 +175,7 @@ function refreshControls() {
   byId('cue').disabled = active;
   document.body.dataset.state = state;
   byId('state-label').textContent = stateLabels[state];
+  gallery?.setCallActive(active);
 }
 
 function changeState(next) {
@@ -204,6 +212,7 @@ function clearHistory() {
 const hotspot = byId('hotspot');
 function updateHotspotIndicator() {
   byId('wifi-off').hidden = hotspot.value !== 'disconnected';
+  gallery?.setHotspotConnected(hotspot.value === 'connected');
 }
 hotspot.addEventListener('change', updateHotspotIndicator);
 updateHotspotIndicator();
@@ -262,5 +271,51 @@ byId('audition').addEventListener('click', async () => {
   }
 });
 
+function updateGallery() {
+  const visible = selectedTab === 'emotes';
+  if (visible && manifest && !gallery) {
+    gallery = createGallery({
+      root: byId('gallery'), manifest, cueForFace,
+      play: clip => session.preview(clip, {updateFace: false}),
+      endCall: () => session.end(),
+    });
+    gallery.setCallActive(state !== 'idle');
+    updateHotspotIndicator();
+  }
+  gallery?.setVisible(visible);
+}
+
+const tabs = [...document.querySelectorAll('.lab-tabs [role="tab"]')];
+function showTab() {
+  const next = location.hash === '#emotes' ? 'emotes' : 'gespraech';
+  if (next === selectedTab) return;
+  if (selectedTab) session.cancelPreview();
+  selectedTab = next;
+  for (const tab of tabs) {
+    const selected = tab.id === 'tab-' + next;
+    tab.setAttribute('aria-selected', String(selected));
+    tab.tabIndex = selected ? 0 : -1;
+    byId(tab.getAttribute('aria-controls')).hidden = !selected;
+  }
+  byId('lab-description').textContent = next === 'emotes'
+    ? 'Wähle ein Gesicht, um die Animation und den zugehörigen Roboterton zu testen.'
+    : 'Sprich mit Clanki und teste seine Roboterbefehle in der Simulation.';
+  updateGallery();
+  if (next === 'gespraech') drawFace();
+}
+
+for (const tab of tabs) {
+  tab.addEventListener('click', () => { location.hash = tab.id.slice(4); });
+  tab.addEventListener('keydown', event => {
+    const index = tabs.indexOf(tab);
+    const destination = {ArrowRight: 1 - index, ArrowLeft: 1 - index, Home: 0, End: tabs.length - 1}[event.key];
+    if (typeof destination !== 'number') return;
+    event.preventDefault();
+    tabs[destination].focus();
+    tabs[destination].click();
+  });
+}
+window.addEventListener('hashchange', showTab);
+showTab();
 refreshControls();
 loadFace();

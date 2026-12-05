@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { setImmediate } from "node:timers/promises";
 import test from "node:test";
 
@@ -65,7 +66,7 @@ function installBrowserMocks(t, requestStream) {
 
     async resume() { this.state = "running"; }
     async close() { this.state = "closed"; }
-    async decodeAudioData() { return { duration: 0.1 }; }
+    async decodeAudioData(bytes) { return { duration: 0.1, cue: new TextDecoder().decode(bytes) }; }
     createMediaStreamSource() { return audioNode(); }
     createGain() { return audioNode(); }
 
@@ -81,7 +82,11 @@ function installBrowserMocks(t, requestStream) {
 
     createBufferSource() {
       const node = audioNode();
-      node.start = (when) => this.playbacks.push({ when, duration: node.buffer.duration });
+      node.start = (when) => {
+        const playback = { when, duration: node.buffer.duration, cue: node.buffer.cue, stopped: false };
+        this.playbacks.push(playback);
+        node.stop = () => { playback.stopped = true; };
+      };
       return node;
     }
   }
@@ -108,7 +113,7 @@ function installBrowserMocks(t, requestStream) {
     AudioWorkletNode: MockAudioWorkletNode,
     fetch: async (target) => {
       assert.match(String(target), /^((file:\/\/\/.*\/lab)?(\.?\/)?)?(audio|assets|sounds)\//);
-      return new Response(new Uint8Array(44));
+      return new Response(new URL(target).pathname.split("/").pop().replace(/\.wav$/, ""));
     },
   };
   for (const [name, value] of Object.entries(replacements)) {
@@ -189,6 +194,12 @@ test("voice session handles microphone, transcript, speech, simulated tools, mut
   socket.receive({ type: "audio", audio_event: { audio_base_64: "AAAAAA==", event_id: 1 } });
   assert.ok(contexts.some(({ playbacks }) => playbacks.some(({ duration }) => duration === 2 / 16000)),
     "two received PCM samples are scheduled at 16 kHz");
+  const speech = contexts.flatMap(context => context.playbacks).find(playback => playback.duration === 2 / 16000);
+  const before = contexts.flatMap(context => context.playbacks).length;
+  await session.preview("excited", {updateFace: false});
+  session.cancelPreview();
+  assert.equal(contexts.flatMap(context => context.playbacks).length, before, "gallery stays silent during a call");
+  assert.equal(speech.stopped, false, "closing the gallery keeps live speech playing");
   socket.receive({ type: "interruption", interruption_event: { event_id: 2 } });
 
   socket.receive({
@@ -218,16 +229,76 @@ test("voice session handles microphone, transcript, speech, simulated tools, mut
   assert.match(JSON.stringify(payloads("onState").at(-1)), /idle/);
 });
 
-test("hangup during microphone permission releases a late microphone grant", { timeout: 5000 }, async (t) => {
+test("gallery covers all 24 emotes with their real Pi cue or silence", async () => {
+  const { cueForFace } = await import("../public/lab/session.js");
+  const manifest = JSON.parse(await readFile(new URL("../public/lab/faces/manifest.json", import.meta.url), "utf8"));
+  const faces = Object.keys(manifest.clips);
+  assert.equal(faces.length, 24);
+  const audible = faces.filter(face => cueForFace(face));
+  assert.deepEqual(audible.sort(), ["confused", "curious", "disappointed", "excited", "happy", "listening",
+    "offering", "picking", "sleepy", "stopped", "surprised", "worried"]);
+  for (const face of audible) assert.equal(cueForFace(face), face === "listening" ? "wake" : face);
+});
+
+test("latest gallery selection wins and preview sounds stay separated", async t => {
+  const { contexts } = installBrowserMocks(t);
+  const { session, payloads } = await recordSession();
+  t.after(() => session.end());
+  const fetchSound = globalThis.fetch;
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  globalThis.fetch = async (...args) => { await gate; return fetchSound(...args); };
+  const gallery = {updateFace: false};
+
+  const first = session.preview("happy", gallery);
+  const last = session.preview("curious", gallery);
+  const speaker = contexts[0];
+  speaker.currentTime = 2;
+  release();
+  await Promise.all([first, last]);
+  await setImmediate();
+  assert.deepEqual(speaker.playbacks.map(p => p.cue), ["curious"]);
+  assert.deepEqual(payloads("onFace"), [], "gallery never updates the conversation face");
+
+  const cut = speaker.playbacks[0].when + 0.04;
+  speaker.currentTime = cut;
+  await session.preview("forward", gallery);
+  assert.equal(speaker.playbacks[0].stopped, true, "selecting a silent face clears its predecessor");
+  await session.preview("excited", gallery);
+  await session.preview("listening", gallery);
+  assert.equal(speaker.playbacks.length, 1, "new cues wait for the gap");
+  speaker.currentTime = cut + 0.51;
+  t.mock.timers.tick(510);
+  assert.deepEqual(speaker.playbacks.map(p => p.cue), ["curious", "wake"]);
+  assert.ok(speaker.playbacks[1].when >= cut + 0.5);
+
+  speaker.currentTime = speaker.playbacks[1].when + 0.04;
+  await session.preview("happy");
+  assert.deepEqual(payloads("onFace").at(-1), ["happy"], "main quick preview still shows the emote");
+  session.cancelPreview();
+  assert.deepEqual(payloads("onFace").at(-1), ["idle"]);
+  speaker.currentTime += 2;
+  t.mock.timers.tick(2000);
+  assert.equal(speaker.playbacks.length, 2, "leaving the preview clears a queued chirp");
+  speaker.currentTime += 46;
+  t.mock.timers.tick(46000);
+  assert.deepEqual(payloads("onFace").at(-1), ["sleepy"]);
+  assert.equal(speaker.playbacks.length, 2, "the sleeping simulator never plays sounds outside a call");
+});
+
+test("starting a call cancels an in-flight preview and hangup releases a late microphone grant", { timeout: 5000 }, async (t) => {
   let grantPermission;
-  const { sockets, track, devices } = installBrowserMocks(t, (stream) => new Promise((resolve) => {
+  const { sockets, track, devices, contexts } = installBrowserMocks(t, (stream) => new Promise((resolve) => {
     grantPermission = () => resolve(stream);
   }));
   const { session, payloads } = await recordSession();
   t.after(() => session.end());
 
+  const audition = session.preview("happy", {updateFace: false});
   const starting = session.start();
   await setImmediate();
+  await audition;
+  assert.deepEqual(contexts.flatMap(context => context.playbacks), []);
   assert.equal(devices.getUserMedia.mock.callCount(), 1);
   await session.end();
   grantPermission();

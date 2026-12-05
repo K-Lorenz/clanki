@@ -1,24 +1,25 @@
-import { createAudio } from './audio.js';
+import { createAudio, cueForFace } from './audio.js';
 import { createSimulator } from './simulator.js';
+
+export { cueForFace };
 
 const AGENT = 'agent_2201m91emx35fq198hj4vp0x7hcp';
 const ENDPOINT = 'wss://api.elevenlabs.io/v1/convai/conversation?agent_id=' + AGENT;
 const GREETING = 'Ja…? Was brauchst du denn von mir?';
-const WAVE_CUES = new Set(['curious', 'happy', 'excited', 'confused', 'disappointed', 'worried',
-  'surprised', 'sleepy', 'stopped', 'offering', 'picking', 'wake']);
-
 export function createSession({ onState, onFace, onLine, onCommand, onError, onMuted }) {
   let live = null;
   let speaker = null;
   let previewTimer;
+  let previewId = 0;
+  let previewTarget = null;
   let lineId = 0;
   let muted = false;
   const simulator = createSimulator({
     onCommand,
     onEvent(event) {
       if (event.type === 'emote') {
-        onFace(event.emote);
-        speaker?.cue(event.cue, {priority: Boolean(event.priority)});
+        if (previewTarget !== 'main') onFace(event.emote);
+        if (live?.ready) speaker?.cue(event.cue, {priority: Boolean(event.priority)});
       } else if (event.type === 'status' && live?.ready) {
         send(live, {type: 'contextual_update', text: '[Simulationsstatus] ' + event.message});
       }
@@ -53,7 +54,7 @@ export function createSession({ onState, onFace, onLine, onCommand, onError, onM
     onMuted(muted);
   }
   function end() {
-    clearTimeout(previewTimer);
+    cancelPreview();
     const call = live;
     live = null;
     if (call) {
@@ -138,7 +139,7 @@ export function createSession({ onState, onFace, onLine, onCommand, onError, onM
   }
   async function start() {
     if (live) return;
-    clearTimeout(previewTimer);
+    cancelPreview();
     const call = {ready: false, rate: 16000, interrupted: -1, results: new Map()};
     live = call;
     onState('connecting');
@@ -197,19 +198,41 @@ export function createSession({ onState, onFace, onLine, onCommand, onError, onM
     line('user', text);
     return true;
   }
-  async function preview(clip) {
-    if (live) return;
-    const output = getSpeaker();
-    try {
-      await output.unlock();
-      await output.preload();
-      if (live || output !== speaker) return;
-      clearTimeout(previewTimer);
-      onFace(clip);
-      const cue = clip === 'listening' ? 'wake' : clip;
-      output.cue(WAVE_CUES.has(cue) ? cue : null);
-      previewTimer = setTimeout(() => { if (!live) onFace('idle'); }, 1700);
-    } catch { onError('Die Tonvorschau konnte nicht gestartet werden.'); }
+  function cancelPreview() {
+    ++previewId;
+    clearTimeout(previewTimer);
+    if (!live) {
+      speaker?.stop();
+      if (previewTarget === 'main') onFace(simulator.snapshot().emote);
+    }
+    previewTarget = null;
   }
-  return {start, end, setMuted, sendText, preview};
+  async function preview(clip, {updateFace = true} = {}) {
+    if (live) return;
+    cancelPreview();
+    const id = previewId;
+    previewTarget = updateFace ? 'main' : 'gallery';
+    const cue = cueForFace(clip);
+    try {
+      if (cue) {
+        const output = getSpeaker();
+        await output.unlock();
+        await output.preload();
+        if (id !== previewId) return;
+        output.cue(cue);
+      }
+      if (updateFace) {
+        onFace(clip);
+        previewTimer = setTimeout(() => {
+          previewTarget = null;
+          onFace(simulator.snapshot().emote);
+        }, 1700);
+      }
+    } catch {
+      if (id !== previewId) return;
+      cancelPreview();
+      onError('Die Tonvorschau konnte nicht gestartet werden.');
+    }
+  }
+  return {start, end, setMuted, sendText, preview, cancelPreview};
 }

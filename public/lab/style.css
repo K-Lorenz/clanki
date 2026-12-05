@@ -30,6 +30,10 @@ h1,h2,h3,p { margin:0; }
 h1 { font-size:clamp(2.6rem,6.1vw,4.7rem); line-height:.97; font-weight:695; letter-spacing:-.084em; }
 h1 span { color:#b25e33; }
 .page-heading p { max-width:42rem; margin-top:.85rem; line-height:1.5; color:var(--dim); }
+.lab-tabs { display:flex; gap:1.4rem; margin-bottom:1.3rem; border-bottom:1px solid var(--line); }
+.lab-tabs button { display:flex; align-items:center; gap:.45rem; padding:.6rem .25rem .8rem; margin-bottom:-1px; border:0; border-bottom:3px solid transparent; background:transparent; color:var(--dim); font-size:1rem; font-weight:600; }
+.lab-tabs button[aria-selected="true"] { border-bottom-color:#2d664c; color:#204834; }
+#panel-emotes { padding-bottom:2.5rem; }
 .session-status { gap:.55rem; background:#fafbf8; border:1px solid #cdd6cd; border-radius:999px; padding:.46rem .8rem; font-size:.875rem; flex-shrink:0; line-height:1.25; }
 .indicator { width:.46rem; height:.46rem; border-radius:50%; background:#87978c; }
 body[data-state="listening"] .indicator,body[data-state="speaking"] .indicator { background:#25815d; box-shadow:0 0 0 .18rem #dfefe5; }

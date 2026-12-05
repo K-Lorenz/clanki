@@ -8,6 +8,7 @@
   <title>Clanki · Sprachlabor</title>
   <meta name="description" content="Mit Clanki sprechen, seine Mimik sehen und Roboterbefehle in der Simulation testen.">
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="gallery.css">
 </head>
 <body>
   <svg aria-hidden="true" class="icon-set" xmlns="http://www.w3.org/2000/svg">
@@ -31,9 +32,14 @@
   <main class="shell">
     <section class="page-heading" aria-labelledby="page-title">
       <div><h1 id="page-title">Sprachlabor<span aria-hidden="true">.</span></h1>
-      <p>Sprich mit Clanki und teste seine Roboterbefehle in der Simulation.</p></div>
+      <p id="lab-description">Sprich mit Clanki und teste seine Roboterbefehle in der Simulation.</p></div>
       <div class="session-status" role="status"><i class="indicator"></i><span id="state-label">Gespräch inaktiv</span></div>
     </section>
+    <div class="lab-tabs" role="tablist" aria-label="Sprachlabor">
+      <button type="button" id="tab-gespraech" role="tab" aria-selected="true" aria-controls="panel-gespraech"><svg class="icon" aria-hidden="true"><use href="#i-mic"/></svg>Gespräch</button>
+      <button type="button" id="tab-emotes" role="tab" aria-selected="false" aria-controls="panel-emotes" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="#i-robot"/></svg>Emotes</button>
+    </div>
+    <div id="panel-gespraech" role="tabpanel" aria-labelledby="tab-gespraech">
     <div class="workbench">
       <section class="console" aria-labelledby="console-title">
         <div class="console-header"><h2 id="console-title"><svg class="icon"><use href="#i-robot"/></svg>Clanki</h2><i class="vents" aria-hidden="true"></i></div>
@@ -84,6 +90,11 @@
       <div id="commands" role="log" aria-live="polite" aria-label="Simulierte Roboterbefehle"></div>
     </section>
     <footer><span class="voice-provider"><i aria-hidden="true"></i>ElevenLabs</span><span>Sprachverbindung</span></footer>
+    </div>
+    <section id="panel-emotes" role="tabpanel" aria-labelledby="tab-emotes" hidden>
+      <p id="gallery-error" class="error" role="alert" hidden></p>
+      <div id="gallery"><p role="status">Gesichter werden geladen …</p></div>
+    </section>
   </main>
   <script type="module" src="ui.js"></script>
 </body>
