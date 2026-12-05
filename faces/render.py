@@ -74,22 +74,33 @@ def pixels(values):
 
 
 class Canvas:
-    def __init__(self, base):
-        self.image = base.copy()
+    def __init__(self, image, *, zoom=1, offset=(0, 0)):
+        self.image = image
         self.draw = ImageDraw.Draw(self.image)
+        self.zoom = zoom
+        self.offset = offset
+
+    def detail(self, x, y, zoom, *, at=None):
+        """Lokale Vergrößerung um einen Anker; der Monitorrahmen bleibt fest."""
+        tx, ty = at if at is not None else (x, y)
+        return Canvas(self.image, zoom=zoom, offset=(tx-zoom*x, ty-zoom*y))
+
+    def coords(self, values):
+        return tuple(round((value*self.zoom + self.offset[i % 2])*SCALE)
+                     for i, value in enumerate(values))
 
     def pill(self, box, fill, radius=4, outline=None):
-        self.draw.rounded_rectangle(pixels(box), radius * SCALE, fill, outline, SCALE)
+        self.draw.rounded_rectangle(self.coords(box), radius*self.zoom*SCALE, fill, outline, SCALE)
 
     def oval(self, box, fill):
-        self.draw.ellipse(pixels(box), fill=fill)
+        self.draw.ellipse(self.coords(box), fill=fill)
 
     def dot(self, x, y, radius, fill):
         self.oval((x-radius, y-radius, x+radius, y+radius), fill)
 
     def line(self, points, fill, width=3):
         points = list(points)
-        self.draw.line([pixels(point) for point in points], fill, round(width * SCALE), joint="curve")
+        self.draw.line([self.coords(point) for point in points], fill, round(width*self.zoom*SCALE), joint="curve")
         for x, y in (points[0], points[-1]):
             self.dot(x, y, width / 2, fill)
 
@@ -103,7 +114,7 @@ class Canvas:
         self.line(points, fill, width)
 
     def polygon(self, points, fill):
-        self.draw.polygon([pixels(point) for point in points], fill=fill)
+        self.draw.polygon([self.coords(point) for point in points], fill=fill)
 
 
 def make_background():
@@ -208,11 +219,12 @@ def draw_signal(canvas, clip, i):
     muted = blend(color, INK, .70)
     if cue in ("left", "right"):
         direction = -1 if cue == "left" else 1
-        tip = 49 if direction < 0 else 271
+        tip = 23 if direction < 0 else 297
         for n in range(2):
-            x = tip - direction*(n*10+(i*16//clip.count)%8)
-            canvas.line(((x-direction*6, 79), (x, 85), (x-direction*6, 91)), color if n == 0 else muted, 3)
+            x = tip - direction*(n*11+(i*10//clip.count)%5)
+            canvas.line(((x-direction*8, 77), (x, 86), (x-direction*8, 95)), color if n == 0 else muted, 3.5)
     elif cue == "bulb":
+        canvas = canvas.detail(160, 37, 1.4, at=(160, 46))
         canvas.dot(160, 38, 13 + 2*wave, blend(color, INK, .89))
         canvas.dot(160, 37, 9.5, color)
         canvas.polygon(((152, 41), (168, 41), (164, 49), (156, 49)), color)
@@ -228,6 +240,7 @@ def draw_signal(canvas, clip, i):
     elif cue == "fist":
         # Eine einzelne Roboterfaust bleibt ausgestreckt, bis die Einladung endet.
         x, y = 258 + 3*wave, 120 - 2*wave
+        canvas = canvas.detail(x, y, 1.52, at=(265 + 3*wave, 150 - 2*wave))
         canvas.pill((x-9, y-5, x+3, y+7), muted, 3)
         canvas.pill((x-13, y-7, x-6, y+9), color, 3)
         canvas.pill((x, y-10, x+20, y+10), "#ee927f", 6)
@@ -240,60 +253,66 @@ def draw_signal(canvas, clip, i):
             for n in range(3):
                 offset = (i*18//clip.count + n*6) % 18
                 y = 81 + offset*(1 if cue == "speed" else -1)
-                x = 160 + side*(111 + offset/4)
-                canvas.line(((x-4, y), (x+4, y)), blend(muted, color, offset/22), 2)
+                x = 160 + side*(126 + offset/4)
+                canvas.line(((x-6, y), (x+6, y)), blend(muted, color, offset/22), 2.8)
     elif cue in ("audio", "voice"):
-        for x in (48, 272):
+        for x in (32, 288):
             for n in (-1, 0, 1):
-                height = 3 + (8 if n == 0 else 5) * abs(math.sin(phase*2+n*.9+x))
-                canvas.line(((x+n*6, 87-height), (x+n*6, 87+height)), color if n == 0 else muted, 2.5)
+                height = 4 + (12 if n == 0 else 7) * abs(math.sin(phase*2+n*.9+x))
+                canvas.line(((x+n*7, 87-height), (x+n*7, 87+height)), color if n == 0 else muted, 3)
     elif cue == "scan":
-        canvas.line(((124, 37), (196, 37)), muted, 2)
-        canvas.dot(160 + 32*math.sin(phase), 37, 3.3, color)
-        for x in (48, 272):
-            canvas.line(((x, 79), (x, 90)), muted, 2)
+        canvas.line(((110, 30), (210, 30)), muted, 2.8)
+        canvas.dot(160 + 46*math.sin(phase), 30, 4.4, color)
+        for x in (30, 290):
+            canvas.line(((x, 77), (x, 94)), muted, 3)
     elif cue in ("grip", "give", "release"):
+        jaws = canvas.detail(160, 38, 1.6, at=(160, 32))
         gap = 7 + 7*wave
         for side in (-1, 1):
             x = 160 + side*gap
-            canvas.line(((x+side*3, 41), (x, 41), (x, 35), (x+side*3, 35)), color, 2)
+            jaws.line(((x+side*3, 41), (x, 41), (x, 35), (x+side*3, 35)), color, 2)
         if cue != "release":
-            canvas.pill((156, 35, 164, 41), muted, 1.5)
+            jaws.pill((156, 35, 164, 41), muted, 1.5)
         if cue == "give":
-            star(canvas, 255, 60, 4+4*wave, color)
+            star(canvas, 278, 51, 6+5*wave, color)
     elif cue == "stop":
         power = blend(muted, color, .53+.47*wave)
-        for x in (47, 273):
-            canvas.pill((x-5, 82, x+5, 92), power, 2)
+        for x in (31, 289):
+            canvas.pill((x-7, 79, x+7, 93), power, 3)
     elif cue == "pause":
+        canvas = canvas.detail(160, 38, 1.6, at=(160, 31))
         for x in (157, 163):
             canvas.line(((x, 34), (x, 42)), blend(muted, color, .4+.6*wave), 2.4)
     elif cue in ("check", "spark"):
         for side in (-1, 1):
-            x = 160 + side*105
-            star(canvas, x, 66 + 6*side, 4+5*(wave if side == 1 else 1-wave), color)
+            x = 160 + side*128
+            star(canvas, x, 54 + 4*side, 5+7*(wave if side == 1 else 1-wave), color)
         if cue == "check":
+            canvas = canvas.detail(160, 38, 1.55, at=(160, 33))
             canvas.line(((154, 38), (158, 42), (166, 33)), color, 2.5)
     elif cue == "question":
+        canvas = canvas.detail(252, 63, 1.45, at=(287, 60))
         y = 63 + 4*wave
         canvas.curve((245, y-5), (245, y-12), (259, y-12), (254, y-3), color, 2.5)
         canvas.line(((254, y-3), (250, y+1)), color, 2.5)
         canvas.dot(250, y+6, 1.5, color)
     elif cue in ("sweat", "drop"):
-        x, y = 251, 66 + (11 if cue == "sweat" else 26)*wave
+        x, y = 288, 67 + (11 if cue == "sweat" else 26)*wave
+        canvas = canvas.detail(x, y, 1.5)
         canvas.oval((x-3.5, y, x+3.5, y+7), color)
         canvas.polygon(((x-3, y+2), (x, y-5), (x+3, y+2)), color)
     elif cue == "sleep":
+        canvas = canvas.detail(246, 56, 1.35, at=(262, 51))
         x, y = 236, 66 - 17*wave
         for n in range(2):
             canvas.line(((x+n*12, y-n*8), (x+7+n*12, y-n*8),
                          (x+n*12, y+6-n*8), (x+7+n*12, y+6-n*8)), blend(muted, color, .5+.5*wave), 1.7)
     else:
-        canvas.pill((149, 36, 171, 40), blend(muted, color, .27+.56*wave), 2)
+        canvas.pill((142, 29, 178, 35), blend(muted, color, .27+.56*wave), 3)
 
 
 def render_frame(background, clip, index):
-    canvas = Canvas(background)
+    canvas = Canvas(background.copy())
     phase = math.tau*index/clip.count
     drift = clip.look + clip.drift*math.sin(phase)
     lift = -clip.bob*(1-math.cos(phase))
@@ -301,13 +320,25 @@ def render_frame(background, clip, index):
     if clip.blink and index >= clip.count-4:
         blink = (1, .52, .06, .62)[index-(clip.count-4)]
     draw_signal(canvas, clip, index)
+    # Seitensymbole brauchen eine eigene Spur neben den größeren Augen.
+    rail = clip.cue in {"audio", "voice", "stop", "speed", "reverse", "scan", "left", "right", "question"}
+    spread = 83
+    if rail or (clip.cue == "spark" and clip.eyes == "wide"):
+        spread = 65
+    elif clip.cue in {"spark", "check", "drop", "sweat"}:
+        spread = 73
+    turn_offset = 13 if clip.cue == "left" else -13 if clip.cue == "right" else 0
     for side in (-1, 1):
-        x = 160 + 53*side + drift*.46
-        y = 92 + lift + side*clip.tilt
-        draw_eye(canvas, clip, side, x, y, drift, (1+.3*math.sin(phase)) if clip.eyes == "star" else blink)
+        x = 160 + spread*side + drift*.40 + turn_offset
+        y = 90 + lift + side*clip.tilt
+        draw_eye(canvas.detail(x, y, 1.73), clip, side, x, y, drift,
+                 (1+.3*math.sin(phase)) if clip.eyes == "star" else blink)
         cheek = blend(clip.color, INK, .52 if clip.mouth == "grin" else .76)
-        canvas.pill((x-7, y+33, x+7, y+36), cheek, 2)
-    draw_mouth(canvas, clip, 160+drift*.25, 143+lift*.7, phase)
+        cheek_y = y + (59 if clip.eyes in {"wide", "star", "peek"} else 51)
+        cheek_x = x - (16 if clip.cue == "fist" and side == 1 else 0)
+        canvas.pill((cheek_x-10, cheek_y, cheek_x+10, cheek_y+4), cheek, 2)
+    mouth_x, mouth_y = 160+drift*.25, 151+lift*.7
+    draw_mouth(canvas.detail(mouth_x, mouth_y, 1.66), clip, mouth_x, mouth_y, phase)
     return canvas.image.resize(SIZE, Image.Resampling.LANCZOS)
 
 
