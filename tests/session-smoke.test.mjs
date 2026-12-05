@@ -191,10 +191,6 @@ test("voice session handles microphone, transcript, speech, simulated tools, mut
     "two received PCM samples are scheduled at 16 kHz");
   socket.receive({ type: "interruption", interruption_event: { event_id: 2 } });
 
-  session.setHotspotConnected(false);
-  const offlineFaces = payloads("onFace");
-  assert.deepEqual(offlineFaces.at(-1), ["no_hotspot"]);
-  assert.equal(track.enabled, true);
   socket.receive({
     type: "client_tool_call",
     client_tool_call: { tool_name: "come_here", tool_call_id: "call_move", parameters: {} },
@@ -211,19 +207,10 @@ test("voice session handles microphone, transcript, speech, simulated tools, mut
   const commandLog = JSON.stringify(payloads("onCommand"));
   assert.match(commandLog, /come_here/);
   assert.match(commandLog, /what_do_you_see/);
-  assert.deepEqual(payloads("onFace"), offlineFaces, "ongoing robot activity keeps the offline animation running");
-  session.setMuted(true);
-  session.setMuted(false);
-  assert.deepEqual(payloads("onFace"), offlineFaces);
-  session.setHotspotConnected(true);
-  assert.match(payloads("onFace").at(-1)[0], /^searching$|^curious$/);
+  assert.match(JSON.stringify(payloads("onFace")), /searching|curious/);
   assert.deepEqual(payloads("onError"), []);
 
-  session.setHotspotConnected(false);
   await session.end();
-  assert.deepEqual(payloads("onFace").at(-1), ["no_hotspot"], "hangup leaves simulated Wi-Fi unchanged");
-  session.setHotspotConnected(true);
-  assert.deepEqual(payloads("onFace").at(-1), ["idle"]);
   assert.equal(track.stopped, true);
   assert.equal(worklets[0].port.onmessage, null);
   assert.equal(socket.readyState, socket.constructor.CLOSED);

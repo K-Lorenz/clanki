@@ -164,9 +164,8 @@ function refreshControls() {
   icon(byId('mute'), muted ? 'muted' : 'mic');
   byId('message').disabled = !connected || closing;
   byId('send').disabled = !connected || closing || sending || !byId('message').value.trim();
-  const canPreview = !active && byId('hotspot').value === 'connected';
-  byId('audition').disabled = !canPreview || samplePending;
-  byId('cue').disabled = !canPreview;
+  byId('audition').disabled = active || samplePending;
+  byId('cue').disabled = active;
   document.body.dataset.state = state;
   byId('state-label').textContent = stateLabels[state];
 }
@@ -202,10 +201,12 @@ function clearHistory() {
   byId('timer').textContent = '00:00';
 }
 
-byId('hotspot').addEventListener('change', () => {
-  session.setHotspotConnected(byId('hotspot').value === 'connected');
-  refreshControls();
-});
+const hotspot = byId('hotspot');
+function updateHotspotIndicator() {
+  byId('wifi-off').hidden = hotspot.value !== 'disconnected';
+}
+hotspot.addEventListener('change', updateHotspotIndicator);
+updateHotspotIndicator();
 
 byId('talk').addEventListener('click', async () => {
   showError('');

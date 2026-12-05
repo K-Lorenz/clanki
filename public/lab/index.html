@@ -37,7 +37,12 @@
     <div class="workbench">
       <section class="console" aria-labelledby="console-title">
         <div class="console-header"><h2 id="console-title"><svg class="icon"><use href="#i-robot"/></svg>Clanki</h2><i class="vents" aria-hidden="true"></i></div>
-        <div class="monitor"><canvas id="face" width="320" height="192" role="img" aria-label="Clankis Gesicht – bereit"></canvas></div>
+        <div class="monitor">
+          <div class="face-viewport">
+            <canvas id="face" width="320" height="192" role="img" aria-label="Clankis Gesicht – bereit"></canvas>
+            <img id="wifi-off" src="wifi-off.png" width="24" height="24" alt="Hotspot getrennt" hidden>
+          </div>
+        </div>
         <div class="face-label"><span>Aktueller Ausdruck</span><strong id="emotion">Bereit</strong></div>
         <div class="voice-controls">
           <button type="button" class="talk" id="talk"><svg class="icon"><use href="#i-mic"/></svg><span>Gespräch starten</span></button>

@@ -13,26 +13,12 @@ export function createSession({ onState, onFace, onLine, onCommand, onError, onM
   let previewTimer;
   let lineId = 0;
   let muted = false;
-  let hotspotConnected = true;
-  let robotFace = 'idle';
-
-  function showRobotFace(clip) {
-    robotFace = clip;
-    if (hotspotConnected) onFace(clip);
-  }
-  function setHotspotConnected(connected) {
-    if (connected === hotspotConnected) return;
-    hotspotConnected = connected;
-    if (!connected) speaker?.stopCues();
-    onFace(connected ? robotFace : 'no_hotspot');
-  }
-
   const simulator = createSimulator({
     onCommand,
     onEvent(event) {
       if (event.type === 'emote') {
-        showRobotFace(event.emote);
-        if (hotspotConnected) speaker?.cue(event.cue, {priority: Boolean(event.priority)});
+        onFace(event.emote);
+        speaker?.cue(event.cue, {priority: Boolean(event.priority)});
       } else if (event.type === 'status' && live?.ready) {
         send(live, {type: 'contextual_update', text: '[Simulationsstatus] ' + event.message});
       }
@@ -88,7 +74,7 @@ export function createSession({ onState, onFace, onLine, onCommand, onError, onM
     output?.stop();
     if (output) void output.close().catch(() => {});
     setMuted(false);
-    showRobotFace('idle');
+    onFace('idle');
     onState('idle');
   }
   function fail(call, message) {
@@ -212,18 +198,18 @@ export function createSession({ onState, onFace, onLine, onCommand, onError, onM
     return true;
   }
   async function preview(clip) {
-    if (live || !hotspotConnected) return;
+    if (live) return;
     const output = getSpeaker();
     try {
       await output.unlock();
       await output.preload();
-      if (live || output !== speaker || !hotspotConnected) return;
+      if (live || output !== speaker) return;
       clearTimeout(previewTimer);
-      showRobotFace(clip);
+      onFace(clip);
       const cue = clip === 'listening' ? 'wake' : clip;
       output.cue(WAVE_CUES.has(cue) ? cue : null);
-      previewTimer = setTimeout(() => { if (!live) showRobotFace('idle'); }, 1700);
+      previewTimer = setTimeout(() => { if (!live) onFace('idle'); }, 1700);
     } catch { onError('Die Tonvorschau konnte nicht gestartet werden.'); }
   }
-  return {start, end, setMuted, setHotspotConnected, sendText, preview};
+  return {start, end, setMuted, sendText, preview};
 }
