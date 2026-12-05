@@ -335,7 +335,7 @@ def run(rounds, radial=0.0, teach=None):
         cx, cy = rr.pick_mm(*((g + radial * u) / 1000))  # radial: versuchsweise näher (-) / weiter weg (+)
         # Greifen ohne Anheben: der Greifer lässt die Ratsche nach dem Anheben oft fallen (Last am Anschlag)
         arm.grip(False, wait=False)
-        arm.move(cx, cy, roarm.Z_ABOVE)
+        arm.move(cx, cy, roarm.Z_ABOVE, spd=roarm.SPEED_APPROACH)
         arm.move(cx, cy, roarm.Z_GRAB, spd=roarm.SPEED_DOWN)
         # Pause vor dem Zugreifen: wo steht der Arm wirklich, wie weit ist die feste Backe vom Werkzeug weg?
         action = "grip"

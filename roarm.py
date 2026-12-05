@@ -51,6 +51,7 @@ REST = (0.0, 0.0, 3.14)
 # "Maxen" (Konrad 05.12.): Werte über 1 lassen die Firmware Zwischenschritte überspringen, die Servos fahren dann so
 # schnell sie können. Schwingt oder verliert er Werkzeuge, hier zuerst SPEED_CARRY und SPEED_LIFT zurücknehmen
 SPEED = 3.0        # leer / ohne Werkzeug
+SPEED_APPROACH = 1.0  # aus der Ruhepose übers Werkzeug: mit SPEED schwang der Arm runter, als ließe er sich fallen (05.12.)
 SPEED_DOWN = 0.4   # aufs Werkzeug absenken (schneller schoss er unten übers Ziel hinaus auf den Tisch)
 SPEED_LIFT = 0.12  # die ersten LIFT_MM mit Werkzeug: vorsichtig losreißen (schnell war zu ruppig, 05.12.)
 SPEED_CARRY = 1.5  # mit Werkzeug weiter
@@ -197,7 +198,7 @@ class RoArm:
         gibt sie False zurück, wird nicht zugegriffen.
         -> True, wenn der Greifer danach etwas hält."""
         self.grip(False, wait=False)
-        self.move(x_mm, y_mm, Z_ABOVE)
+        self.move(x_mm, y_mm, Z_ABOVE, spd=SPEED_APPROACH)
         self.move(x_mm, y_mm, Z_GRAB, spd=SPEED_DOWN)
         time.sleep(SETTLE)
         # Pause vor dem Zugreifen: at_bottom() bewertet die Lage (Kamera, Position); False = so nicht zugreifen
@@ -305,7 +306,7 @@ def selftest():
     assert moves == [(250, -40, Z_ABOVE, GRIP_HALF), (250, -40, Z_GRAB, GRIP_HALF),
                      (250, -40, Z_GRAB + LIFT_MM, GRIP_CLOSED), (250, -40, Z_ABOVE, GRIP_CLOSED)], moves
     speeds = [c["spd"] for c in arm.s.sent if c["T"] == 104]
-    assert speeds == [SPEED, SPEED_DOWN, SPEED_LIFT, SPEED_CARRY], "erst vorsichtig, dann schneller anheben"
+    assert speeds == [SPEED_APPROACH, SPEED_DOWN, SPEED_LIFT, SPEED_CARRY], "erst vorsichtig, dann schneller anheben"
     assert grips == [GRIP_HALF, GRIP_CLOSED]
     arm.release()
     cmds = [c for c in arm.s.sent if c["T"] != 105]  # Positionsabfragen dazwischen ignorieren
