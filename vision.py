@@ -282,7 +282,36 @@ def grasp_check(H, poly, center, angle):
     return "wide" if hi - lo > GRIP_MAX_MM else None
 
 
-PUSH_IN = 0.015     # m: so weit vom Werkzeugende nach innen ansetzen (ganz außen rutscht der Greifer vorbei)
+JAW_GAP = 0.003      # m: so viel Luft zwischen fester Backe und Werkzeugkante anfahren (Kalibrierknopf)
+JAW_GAP_OK = (-0.002, 0.010)  # m: vor dem Zugreifen gemessen - nur in diesem Bereich zugreifen (sonst schiebt
+                              # die Klappbacke das Werkzeug weit weg bzw. die feste Backe steht drauf)
+
+
+def _across(H, center_px):
+    """Greifpunkt (m) und Einheitsvektor quer zur Armrichtung, nach links (Seite der festen Backe)."""
+    p = np.array(to_table(H, center_px))
+    u = p / np.linalg.norm(p)
+    return p, np.array([-u[1], u[0]])
+
+
+def jaw_side(H, poly, center_px):
+    """Abstand Greifpunkt -> Werkzeugkante auf der Seite der festen Backe (links der Armrichtung), in m.
+    Dorthin plus JAW_GAP gehört die feste Backe, damit die Klappbacke das Werkzeug nur kurz an sie schiebt."""
+    p, n = _across(H, center_px)
+    mm = cv2.perspectiveTransform(np.float32(poly).reshape(-1, 1, 2), H).reshape(-1, 2) * 1000
+    t = 0
+    while t < 100 and cv2.pointPolygonTest(mm, tuple(map(float, p * 1000 + (t + 1) * n)), False) >= 0:
+        t += 1
+    return t / 1000
+
+
+def jaw_gap(H, poly, jaw_xy):
+    """Wie weit steht die feste Backe (Armmitte, m) neben dem Werkzeug? > 0 daneben, < 0 drauf. In m."""
+    mm = cv2.perspectiveTransform(np.float32(poly).reshape(-1, 1, 2), H).reshape(-1, 2) * 1000
+    return -cv2.pointPolygonTest(mm, (float(jaw_xy[0]) * 1000, float(jaw_xy[1]) * 1000), True) / 1000
+
+
+PUSH_IN = 0.015    # m: so weit vom Werkzeugende nach innen ansetzen (ganz außen rutscht der Greifer vorbei)
 PUSH_CLEAR = 0.025  # m: Greifermitte so weit neben der Werkzeugkante absetzen (halbe Backenbreite + Luft)
 PUSH_JAW = 0.012    # m: halbe Dicke des geschlossenen Greifers (Kalibrierknopf)
 PUSH_GAIN = 1.2     # Kalibrierknopf: Schubweg = Bogen am Ende × GAIN (dreht sich um einen Punkt nahe der Mitte)
@@ -571,6 +600,10 @@ def selftest():
     assert grasp_check(H1, stick, (300, 0), math.pi / 2) == "skew"  # quer zum Arm
     block = [(270, -40), (330, -40), (330, 40), (270, 40)]  # 80 mm breit
     assert grasp_check(H1, block, (300, 0), 0.0) == "wide"
+    # feste Backe: Stab 10 mm breit, radial bei y = 0 -> Kante links 5 mm neben dem Greifpunkt
+    assert abs(jaw_side(H1, stick, (300, 0)) - 0.005) < 0.0015
+    assert abs(jaw_gap(H1, stick, (0.300, 0.008)) - 0.003) < 0.0005   # 3 mm neben der Kante
+    assert jaw_gap(H1, stick, (0.300, 0.0)) < 0                       # mitten drauf
     # Schubsen: Stab 140 x 20 mm um (250, 0), 50° schräg zur Armrichtung -> ein Ende so schubsen, dass er sich
     # zur Armrichtung dreht; gerader Stab braucht keins
     for skew in (math.radians(50), math.radians(-50), math.radians(130)):

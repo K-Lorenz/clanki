@@ -193,14 +193,17 @@ class RoArm:
 
     def pick(self, x_mm, y_mm, at_bottom=None):
         """Werkzeug bei (x, y) greifen: Greifer auf (schon beim Anfahren), zügig drüber, langsam runter, zu,
-        langsam losreißen, zügig hoch. at_bottom(): unten, vor dem Zugreifen (Kamerabild zum Nachmessen).
+        langsam losreißen, zügig hoch. at_bottom(): unten, vor dem Zugreifen (Lage bewerten, Kamerabild);
+        gibt sie False zurück, wird nicht zugegriffen.
         -> True, wenn der Greifer danach etwas hält."""
         self.grip(False, wait=False)
         self.move(x_mm, y_mm, Z_ABOVE)
         self.move(x_mm, y_mm, Z_GRAB, spd=SPEED_DOWN)
         time.sleep(SETTLE)
-        if at_bottom:
-            at_bottom()
+        # Pause vor dem Zugreifen: at_bottom() bewertet die Lage (Kamera, Position); False = so nicht zugreifen
+        if at_bottom and at_bottom() is False:
+            self.move(x_mm, y_mm, Z_ABOVE)
+            return False
         self.grip(True)
         self.move(x_mm, y_mm, Z_GRAB + LIFT_MM, spd=SPEED_LIFT)
         self.move(x_mm, y_mm, Z_ABOVE, spd=SPEED_CARRY)
@@ -293,6 +296,10 @@ def selftest():
     arm.s.sent.clear()
     arm.s.grip_stop = 2.9  # Werkzeug zwischen den Backen
     assert arm.pick(250, -40) is True
+    n = len(arm.s.sent)
+    assert arm.pick(250, -40, at_bottom=lambda: False) is False  # Lage schlecht: nicht zugreifen, hoch
+    assert not any(c["T"] == 106 and c["cmd"] == GRIP_CLOSED for c in arm.s.sent[n:]), arm.s.sent[n:]
+    arm.s.sent = arm.s.sent[:n]
     moves = [(c["x"], c["y"], c["z"], c["t"]) for c in arm.s.sent if c["T"] == 104]
     grips = [c["cmd"] for c in arm.s.sent if c["T"] == 106]
     assert moves == [(250, -40, Z_ABOVE, GRIP_HALF), (250, -40, Z_GRAB, GRIP_HALF),

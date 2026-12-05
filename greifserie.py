@@ -1,9 +1,10 @@
 """Greif-Serie am echten Arm: trifft der Greifer an der Ratsche immer dieselbe Stelle, egal wo sie liegt?
 
-Ablauf je Runde: Tischbild -> Ratsche erkennen -> greifen -> an einer zufälligen Stelle P ablegen -> Ruhepose
--> neues Tischbild. Die gegriffene Stelle liegt danach bei P: wo P auf der neu erkannten Ratsche liegt, ist die
-Stelle, die der Greifer getroffen hat. Gemessen im Ratschen-System (mm ab dem Kopfende entlang der Längsachse,
-quer dazu), unabhängig von Lage und Kalibrierung der Kamera. Die Ratsche wandert so von selbst über den Tisch.
+Ablauf je Runde: Tischbild -> Ratsche und angelernten Griffpunkt erkennen -> feste Backe knapp neben die
+Werkzeugkante fahren -> unten anhalten und bewerten (echte Armposition: Luft feste Backe <-> Werkzeug in JAW_OK?
+sonst nicht zugreifen) -> zugreifen -> flach über den Tisch an eine zufällige Stelle ziehen (angehoben fällt sie
+oft raus) -> loslassen, Ruhepose, neues Bild. Die gegriffene Stelle liegt jetzt am Ablagebefehl (feste Backe):
+wo der auf der neu erkannten Ratsche liegt, ist die getroffene Stelle (mm ab Kopfende). Gate: siehe summary().
 
 Läuft ohne den Clanki-Dienst (Arm + Kamera gehören sonst ihm):
   systemctl --user stop clanki; .venv/bin/python greifserie.py 15; systemctl --user start clanki
@@ -19,9 +20,12 @@ import time
 import numpy as np
 
 TOOL = "ratchet"
-PLACE_X = (180.0, 310.0)  # mm: Ablagestellen (Kalibrierknopf), im eingemessenen Bereich der Platte
-PLACE_Y = (-100.0, 100.0)
+PLACE_X = (150.0, 250.0)  # mm: Ablagestellen (Kalibrierknopf); weiter draußen ragt der Kopf unten aus dem Bild
+PLACE_Y = (-110.0, 110.0)
 GATE_MM = 8.0             # Quality Gate: jede getroffene Stelle höchstens so weit vom Mittel aller Treffer
+SLIDE_Z = 3.0             # mm über Greifhöhe: so wird die Ratsche zur neuen Stelle gezogen (nicht angehoben)
+SLIDE_STEP = 10.0         # mm je Teilstrecke beim Ziehen
+JAW_OK = (-0.002, 0.010)  # m: wie vision.JAW_GAP_OK (hier ohne Import, Selbsttest läuft ohne Modelle)
 HEAD_SHARE = 0.25         # Anteil der Länge an jedem Ende, aus dem die Breite verglichen wird (Kopf ist breiter)
 
 
@@ -48,24 +52,176 @@ def local(frame, q):
     return float(d @ u), float(d @ n)
 
 
+def fresh(grab, n=3):
+    """Ein Bild nach dem Stillstand: die ersten verwerfen (der Lese-Thread hält sonst eins aus der Fahrt)."""
+    time.sleep(0.5)
+    for _ in range(n):
+        frame = grab()
+    return frame.copy()
+
+
 def summary(rows):
-    """Auswertung: Streuung der getroffenen Stellen im Ratschen-System + Gate."""
+    """Auswertung + Gate: vor jedem Zugreifen stand die feste Backe knapp neben dem Werkzeug (JAW_OK), alles gehalten,
+    und die gegriffene Stelle liegt entlang der Ratsche höchstens GATE_MM vom Mittel (quer zählt nicht: die
+    Klappbacke schiebt das Werkzeug beim Zugreifen seitlich an die feste Backe)."""
     hits = np.array([r["treffer"] for r in rows if r.get("treffer")])
     aims = np.array([r["ziel"] for r in rows if r.get("ziel")])
+    gaps = [r["backe_luft_mm"] for r in rows if r.get("backe_luft_mm") is not None]
+    lo, hi = (x * 1000 for x in JAW_OK)
     out = {"runden": len(rows), "gehalten": sum(bool(r.get("gehalten")) for r in rows), "gemessen": len(hits)}
     if len(aims):
         out["ziel_mittel"] = aims.mean(0).round(1).tolist()
         out["ziel_streuung"] = aims.std(0).round(1).tolist()
+    if gaps:
+        out.update(backe_luft_min=min(gaps), backe_luft_max=max(gaps), backe_luft_ok=sum(lo <= x <= hi for x in gaps))
     if len(hits):
-        m = hits.mean(0)
-        dev = np.hypot(*(hits - m).T)
-        out.update(treffer_mittel=m.round(1).tolist(), treffer_streuung=hits.std(0).round(1).tolist(),
+        dev = np.abs(hits[:, 0] - hits[:, 0].mean())
+        out.update(treffer_mittel=hits.mean(0).round(1).tolist(), treffer_streuung=hits.std(0).round(1).tolist(),
                    treffer_max_abw=round(float(dev.max()), 1), gate_mm=GATE_MM,
-                   gate=bool(dev.max() <= GATE_MM and out["gehalten"] == out["runden"]))
+                   gate=bool(dev.max() <= GATE_MM and out["gehalten"] == out["runden"]
+                             and out.get("backe_luft_ok") == len(gaps) == len(rows)))
     return out
 
 
-def run(rounds, radial=0.0):
+TEACH_PORT = 8081
+RATINGS = ["gut", "feste Backe zu weit weg", "feste Backe auf dem Werkzeug", "zu weit Richtung Kopf",
+           "zu weit Richtung Griffende", "zu hoch", "zu tief"]
+
+
+class Teach:
+    """Lehr-Pause im Browser (http://<pi>:8081): vor dem Zugreifen wartet der Arm. Man sieht ein frisches Bild,
+    verschiebt den Arm per Knopf (danach neues Bild), bewertet die Lage und gibt Zugreifen/Überspringen frei.
+    Der Webserver legt nur Befehle in eine Schlange; den Arm bewegt allein die Serie (ein Thread am Arm)."""
+
+    def __init__(self, port=TEACH_PORT):
+        import http.server
+        import queue
+        import threading
+        self.q, self.seq, self.jpg, self.info = queue.Queue(), 0, b"", "Warte auf die erste Runde ..."
+        self.done = threading.Condition()
+        ui = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                from urllib.parse import parse_qs, urlparse
+                url = urlparse(self.path)
+                if url.path == "/bild.jpg":
+                    return self._send(ui.jpg, "image/jpeg")
+                if url.path == "/cmd":
+                    ui.command({k: v[0] for k, v in parse_qs(url.query).items()})
+                    self.send_response(303)
+                    self.send_header("Location", "/")
+                    self.end_headers()
+                    return
+                self._send(ui.page().encode(), "text/html; charset=utf-8")
+
+            def _send(self, body, ctype):
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+
+        srv = http.server.ThreadingHTTPServer(("", port), Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        print(f"Lehr-Seite: http://<pi>:{port}", flush=True)
+
+    def command(self, cmd):
+        """Vom Browser: Befehl einreihen und warten, bis die Serie ihn ausgeführt hat (dann zeigt die Seite das
+        neue Bild)."""
+        with self.done:
+            seq = self.seq
+            self.q.put(cmd)
+            self.done.wait_for(lambda: self.seq > seq, timeout=15)
+
+    def page(self):
+        import html
+        jog = [("näher zum Arm", -5, 0), ("näher zum Arm 1", -1, 0), ("weiter weg 1", 1, 0), ("weiter weg", 5, 0),
+               ("links (blau)", 0, 5), ("links 1", 0, 1), ("rechts 1", 0, -1), ("rechts (orange)", 0, -5)]
+        b = "".join(f'<a class=b href="/cmd?a=jog&r={r}&l={l}">{t}</a>' for t, r, l in jog)
+        b += '<a class=b href="/cmd?a=jog&z=2">hoch 2</a><a class=b href="/cmd?a=jog&z=-2">runter 2</a>'
+        rate = "".join(f'<a class=b href="/cmd?a=rate&t={html.escape(t)}">{t}</a>' for t in RATINGS)
+        return f"""<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<title>Greifen lehren</title><style>body{{font-family:sans-serif;margin:12px;background:#111;color:#eee}}
+img{{max-width:100%;border-radius:6px}}.b{{display:inline-block;margin:3px;padding:10px 12px;background:#333;
+color:#fff;border-radius:6px;text-decoration:none}}.go{{background:#2e7d32}}.no{{background:#8d2b2b}}
+pre{{white-space:pre-wrap}}</style>
+<h3>Greifen lehren</h3><pre>{html.escape(self.info)}</pre><img src="/bild.jpg?{self.seq}">
+<p><b>Arm verschieben</b> (mm, Pfeile im Bild zeigen links/weiter weg)<br>{b}</p>
+<p><b>Lage bewerten</b><br>{rate}</p>
+<form action=/cmd><input type=hidden name=a value=rate><input name=t placeholder="eigene Bewertung" size=30>
+<button>speichern</button></form>
+<p><a class="b go" href="/cmd?a=grip">Zugreifen</a><a class="b no" href="/cmd?a=skip">Überspringen</a>
+<a class="b no" href="/cmd?a=stop">Serie beenden</a></p>"""
+
+    def show(self, frame, info):
+        import cv2
+        self.jpg = cv2.imencode(".jpg", frame)[1].tobytes()
+        self.info = info
+        with self.done:
+            self.seq += 1
+            self.done.notify_all()
+
+    def pause(self, arm, grab, H, d, g, cmd, z, out, k):
+        """Arm steht unten, Greifer offen. Warten auf den Menschen. -> (aktion, verschiebung [längs, quer, z] mm,
+        bewertungen, letzte Armposition). aktion: grip / skip / stop."""
+        import cv2
+        import roarm
+        import vision
+        u = g / np.linalg.norm(g)
+        left = np.array([-u[1], u[0]])
+        delta, ratings, n = np.zeros(3), [], 0
+
+        def snap(note=""):
+            nonlocal n
+            p, _ = arm.settle()
+            gap = vision.jaw_gap(H, d["poly"], (p[0] / 1000, p[1] / 1000)) if p else None
+            img = fresh(grab)
+            cv2.imwrite(f"{out}/r{k:02d}-lehren-{n:02d}.jpg", img)
+            n += 1
+            Hi = np.linalg.inv(H)
+
+            def px(mm):
+                return tuple(int(v) for v in cv2.perspectiveTransform(np.float32([[mm / 1000]]), Hi)[0, 0])
+            cv2.polylines(img, [np.int32(d["poly"]).reshape(-1, 1, 2)], True, (0, 200, 0), 1)
+            cv2.circle(img, px(g), 5, (0, 0, 255), -1)  # Ziel
+            if p:
+                cv2.drawMarker(img, px(np.array(p[:2])), (255, 255, 0), cv2.MARKER_CROSS, 18, 2)  # Arm laut Rückmeldung
+            cv2.arrowedLine(img, px(g), px(g + 25 * left), (255, 120, 0), 3, tipLength=0.3)   # links = blau
+            cv2.arrowedLine(img, px(g), px(g - 25 * left), (0, 140, 255), 3, tipLength=0.3)   # rechts = orange
+            cv2.arrowedLine(img, px(g), px(g + 25 * u), (255, 255, 255), 2, tipLength=0.3)    # weiter weg = weiß
+            x, y = px(g)
+            crop = img[max(0, y - 160):y + 160, max(0, x - 220):x + 220]
+            self.show(cv2.resize(crop, None, fx=2, fy=2), (
+                f"Runde {k}  {note}\n"
+                f"Verschoben: längs {delta[0]:+.0f} mm, quer {delta[1]:+.0f} mm (links +), Höhe {delta[2]:+.0f} mm\n"
+                f"Messung feste Backe <-> Ratsche: {'-' if gap is None else f'{gap * 1000:+.1f} mm'}\n"
+                f"Arm laut Rückmeldung: {p and tuple(round(v) for v in p)}   Bewertungen: {', '.join(ratings) or '-'}\n"
+                "Rot = Ziel (angelernter Griffpunkt), türkis = Arm laut Rückmeldung, grün = erkannte Ratsche"))
+            return p, gap
+
+        p, gap = snap("wartet auf dich")
+        first_gap = gap
+        while True:
+            c = self.q.get()
+            a = c.get("a")
+            if a == "jog":
+                delta += [float(c.get("r", 0)), float(c.get("l", 0)), float(c.get("z", 0))]
+                x, y = np.array(cmd) + delta[0] * u + delta[1] * left
+                arm.move(x, y, z + delta[2], spd=roarm.SPEED_DOWN)
+                p, gap = snap("verschoben")
+            elif a == "rate":
+                ratings.append(c.get("t", ""))
+                p, gap = snap("bewertet")
+            elif a in ("grip", "skip", "stop"):
+                self.show(fresh(grab), {"grip": "greift zu ...", "skip": "übersprungen", "stop": "Serie endet"}[a])
+                return a, delta.round(1).tolist(), ratings, p, first_gap, gap
+
+
+def run(rounds, radial=0.0, teach=None):
     import cv2
     import base
     import roarm
@@ -111,29 +267,61 @@ def run(rounds, radial=0.0):
                    gelernt_sim=None if d.get("grasp_sim") is None else round(float(d["grasp_sim"]), 3), problem=vision.grasp_check(v.H, d["poly"], d["center"], d["angle"]),
                    laenge_mm=round(float(np.ptp([local(rf, p)[0] for p in cv2.perspectiveTransform(
                        np.float32(d["poly"]).reshape(-1, 1, 2), v.H).reshape(-1, 2) * 1000])), 1))
-        bottom = {}
-
-        def at_bottom():
-            bottom["img"] = grab().copy()
         u = g / np.linalg.norm(g)
-        cx, cy = rr.pick_mm(*((g + radial * u) / 1000))  # radial: Versuchsweise näher zum Arm (-) / weiter weg (+)
-        held = arm.pick(cx, cy, at_bottom=at_bottom)
+        side = (vision.jaw_side(v.H, d["poly"], d["center"]) + vision.JAW_GAP) * 1000  # feste Backe an die Kante
+        row["seite_mm"] = round(side, 1)
+        cx, cy = rr.pick_mm(*((g + radial * u) / 1000), side)  # radial: versuchsweise näher (-) / weiter weg (+)
+        # Greifen ohne Anheben: der Greifer lässt die Ratsche nach dem Anheben oft fallen (Last am Anschlag)
+        arm.grip(False, wait=False)
+        arm.move(cx, cy, roarm.Z_ABOVE)
+        arm.move(cx, cy, roarm.Z_GRAB, spd=roarm.SPEED_DOWN)
+        # Pause vor dem Zugreifen: wo steht der Arm wirklich, wie weit ist die feste Backe vom Werkzeug weg?
+        action = "grip"
+        if teach:  # Mensch bewertet und verschiebt; keine automatische Korrektur
+            action, moved, ratings, p, gap0, gap = teach.pause(arm, grab, v.H, d, g, (cx, cy), roarm.Z_GRAB, out, k)
+            row.update(lehren_aktion=action, lehren_verschoben_mm=moved, lehren_bewertung=ratings,
+                       backe_luft_anfang_mm=None if gap0 is None else round(gap0 * 1000, 1),
+                       arm_ende_mm=None if not p else [round(v, 1) for v in p])
+            if action == "stop":
+                arm.move(cx, cy, roarm.Z_ABOVE)
+                rows.append(row)
+                with open(f"{out}/runden.jsonl", "a") as f:
+                    f.write(json.dumps(row) + "\n")
+                break
+        else:  # nachrücken, bis die feste Backe knapp neben der Kante steht
+            gap, _ = rr.settle_jaw(arm, v.H, d["poly"], (cx, cy))
+        row["backe_luft_mm"] = None if gap is None else round(gap * 1000, 1)
+        img_open = fresh(grab)
+        cv2.imwrite(f"{out}/r{k:02d}-offen.jpg", img_open)
+        if action == "skip" or not teach and gap is not None and not vision.JAW_GAP_OK[0] <= gap <= vision.JAW_GAP_OK[1]:
+            print(f"Runde {k}: nicht zugegriffen (feste Backe {'-' if gap is None else f'{gap * 1000:+.1f}'} mm neben der Ratsche)",
+                  flush=True)
+            arm.move(cx, cy, roarm.Z_ABOVE)
+            row["gehalten"] = False
+            frame, d, rf = detect(f"r{k:02d}-nachher")
+            rows.append(row)
+            with open(f"{out}/runden.jsonl", "a") as f:
+                f.write(json.dumps(row) + "\n")
+            continue
+        arm.grip(True)
+        img_closed = fresh(grab)
+        held = arm.holding()
         fb = arm.last_fb or {}
         row.update(gehalten=held, greifer_t=fb.get("t"), greifer_last=fb.get("torH"))
-        if "img" in bottom:
-            cv2.imwrite(f"{out}/r{k:02d}-unten.jpg", bottom["img"])
-            c = vision.gripper_center(frame, bottom["img"], v.H, g / 1000)
-            if c is not None:  # zweite, unabhängige Messung: Greifer im Bild unten (vor dem Zugreifen)
-                row["unten_kamera"] = local(rf, np.array(c) * 1000)
-        if held:
+        cv2.imwrite(f"{out}/r{k:02d}-zu.jpg", img_closed)
+        if held:  # flach über den Tisch an eine neue Stelle ziehen, dort loslassen
             place = (random.uniform(*PLACE_X), random.uniform(*PLACE_Y))
-            q = np.array(place) * (1 + radial / math.hypot(*place))  # gleicher Ausgleich wie beim Greifen
-            px, py = rr.pick_mm(q[0] / 1000, q[1] / 1000)
-            arm.place(px, py)
-            row["abgelegt_mm"] = [round(place[0], 1), round(place[1], 1)]
+            px, py = rr.pick_mm(place[0] / 1000, place[1] / 1000)
+            n = max(1, int(math.dist((cx, cy), (px, py)) // SLIDE_STEP))
+            for i in range(1, n + 1):
+                arm.move(cx + (px - cx) * i / n, cy + (py - cy) * i / n, roarm.Z_GRAB + SLIDE_Z, spd=roarm.SPEED_DOWN)
+            arm.grip(False)
+            row["abgelegt_mm"] = [round(px, 1), round(py, 1)]
         frame, d, rf = detect(f"r{k:02d}-nachher")
         if held and rf is not None:
-            row["treffer"] = local(rf, place)  # die gegriffene Stelle liegt jetzt bei P
+            # die gegriffene Stelle liegt jetzt an der festen Backe = Armmitte (Befehl), nicht in der Mitte zwischen
+            # den offenen Backen: die Klappbacke schiebt den Griff beim Zugreifen an die feste Backe
+            row["treffer"] = local(rf, (px, py))
         rows.append(row)
         print(json.dumps(row), flush=True)
         with open(f"{out}/runden.jsonl", "a") as f:
@@ -314,11 +502,50 @@ def selftest():
         rf = ratchet_frame(moved)
         a, b = local(rf, np.array([120.0, 0.0]) @ R.T + (250, -40))
         assert abs(a - 135) < 2 and abs(b) < 1, (ang, a, b)  # Kopfende liegt bei -15
-    rows = [{"gehalten": True, "treffer": (130 + e, e / 2), "ziel": (130, 0)} for e in (-3, 0, 3)]
+    rows = [{"gehalten": True, "treffer": (100 + e, 20 * e), "ziel": (100, 0), "backe_luft_mm": 3.0} for e in (-3, 0, 3)]
     s = summary(rows)
-    assert s["gate"] and s["treffer_max_abw"] < GATE_MM, s
-    s = summary(rows + [{"gehalten": True, "treffer": (150, 0)}])
-    assert not s["gate"], s
+    assert s["gate"] and s["treffer_max_abw"] < GATE_MM, s  # quer darf streuen
+    assert not summary(rows + [{"gehalten": True, "treffer": (120, 0), "backe_luft_mm": 3.0}])["gate"]
+    assert not summary(rows + [{"gehalten": True, "treffer": (100, 0), "backe_luft_mm": 25.0}])["gate"]
+    # Nachrücken vor dem Zugreifen: Arm bleibt immer 5 mm (nach rechts, Richtung Werkzeug) vor dem Befehl stehen
+    import real_robot as rr
+    import vision
+
+    class Arm:
+        pos = None
+
+        def move(self, x, y, z, spd=None):
+            self.pos = (x, y - 5.0, z)
+
+        def settle(self):
+            return self.pos, 0.1
+    arm = Arm()
+    stick = [(250, -5), (350, -5), (350, 5), (250, 5)]  # 10 mm breit, radial; H: 1 px = 1 mm
+    cmd = (300.0, 5.0 + vision.JAW_GAP * 1000)  # geplant: 3 mm Luft, landet aber 2 mm auf der Kante
+    arm.move(*cmd, 0)
+    gap, ok = rr.settle_jaw(arm, np.diag([1e-3, 1e-3, 1.0]), stick, cmd)
+    assert ok and abs(gap - vision.JAW_GAP) <= 0.002, gap
+    # Lehr-Pause übers Netz: verschieben (Arm fährt, neues Bild), bewerten, zugreifen
+    import tempfile
+    import threading
+    import urllib.request
+    ui = Teach(port=18081)
+    frame = np.full((600, 800, 3), 255, np.uint8)
+    arm.move(300.0, 8.0, 0)
+    res = {}
+    d = {"poly": np.float32(stick)}
+    with tempfile.TemporaryDirectory() as out:
+        t = threading.Thread(target=lambda: res.update(r=ui.pause(arm, lambda: frame, np.diag([1e-3, 1e-3, 1.0]), d,
+                                                                   np.array([300.0, 0.0]), (300.0, 8.0), 0.0, out, 1)))
+        t.start()
+        for q in ("a=jog&l=-5", "a=jog&r=1", "a=rate&t=gut", "a=grip"):
+            urllib.request.urlopen(f"http://127.0.0.1:18081/cmd?{q}", timeout=20).read()
+        t.join(5)
+        assert len(os.listdir(out)) == 4, os.listdir(out)  # je Schritt ein Bild (Anfang, 2x verschoben, bewertet)
+    action, moved, ratings, pos, gap0, gap = res["r"]
+    assert action == "grip" and moved == [1.0, -5.0, 0.0] and ratings == ["gut"], res
+    assert pos[:2] == (301.0, -2.0), pos  # rechts = Richtung -y, weiter weg = +x (bei y = 0), Fake bleibt 5 mm zurück
+    assert b"Greifen lehren" in urllib.request.urlopen("http://127.0.0.1:18081/", timeout=5).read()
     print("ok")
 
 
@@ -327,6 +554,20 @@ if __name__ == "__main__":
         selftest()
     elif sys.argv[1:2] == ["tisch"]:
         probe(closed=sys.argv[2:] != ["offen"])
+    elif sys.argv[1:2] == ["zurueck"]:  # zurueck X Y: dort (Greifpunkt mm) blind aufnehmen, in die Mitte legen
+        import base
+        import roarm
+        import real_robot as rr
+        from lidar import Lidar
+        rr.load_table_height()
+        arm = roarm.find_port(exclude=[Lidar().port] + ([base.find_port()] if base.find_port() else []))
+        x, y = float(sys.argv[2]), float(sys.argv[3])
+        if arm.pick(*rr.pick_mm(x / 1000, y / 1000)):
+            arm.place(*rr.pick_mm(0.2, 0.0))
+        arm.grip(False)
+        arm.rest()
+    elif sys.argv[1:2] == ["lehren"]:  # lehren [RUNDEN]: vor jedem Zugreifen auf den Menschen warten (Port 8081)
+        run(int(sys.argv[2]) if sys.argv[2:] else 20, teach=Teach())
     elif sys.argv[1:] == ["einmessen"]:
         handeye()
     else:
