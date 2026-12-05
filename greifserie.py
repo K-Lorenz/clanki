@@ -78,7 +78,6 @@ class Teach:
         import queue
         import threading
         self.q, self.seq, self.jpg, self.state = queue.Queue(), 0, b"", {"hinweis": "wartet auf die erste Runde …"}
-        self.done = threading.Condition()
         ui = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -110,12 +109,12 @@ class Teach:
         print(f"Lehr-Seite: http://<pi>:{port}", flush=True)
 
     def command(self, cmd):
-        """Vom Browser: Befehl einreihen und warten, bis die Serie ihn ausgeführt hat (dann zeigt die Seite das
-        neue Bild)."""
-        with self.done:
-            seq = self.seq
-            self.q.put(cmd)
-            self.done.wait_for(lambda: self.seq > seq, timeout=15)
+        """Vom Browser: Befehl einreihen und warten, bis die Serie genau diesen ausgeführt hat (dann zeigt die
+        Seite das neue Bild)."""
+        import threading
+        cmd["_fertig"] = threading.Event()
+        self.q.put(cmd)
+        cmd["_fertig"].wait(timeout=15)
 
     def page(self):
         import html
@@ -166,13 +165,18 @@ background:#22262b;color:var(--text)}}
 <div class=panel>
 <section><div class=cards>{cards}</div></section>
 <section><div class=row style="margin:0">{'<a class=go href="/cmd?a=grip">Zugreifen</a><a href="/cmd?a=skip">Überspringen</a>'
- if waiting else '<span class=status>Arm fährt / wartet auf die nächste Runde …</span>'}</div>
+ if waiting and not st.get("locker") else '<span class=status>erst „Fest + übernehmen“</span>' if st.get("locker") else '<span class=status>Arm fährt / wartet auf die nächste Runde …</span>'}</div>
 <div class=row><a class=quiet href="/cmd?a=stop">Serie beenden</a></div></section>
 <section><h4>Arm bewegen <small style="text-transform:none">(wie im Bild, Pfeiltasten gehen auch)</small></h4>
 <div class=pad><span></span><a data-d="0,-1">↑</a><span></span><a data-d="-1,0">←</a><span></span><a data-d="1,0">→</a>
 <span></span><a data-d="0,1">↓</a><span></span></div>
 <div class=row id=steps><a data-s=1>1 mm</a><a data-s=2>2 mm</a><a data-s=5>5 mm</a></div>
 <div class=row><a href="/cmd?a=jog&z=2">Höhe +2</a><a href="/cmd?a=jog&z=-2">Höhe −2</a></div></section>
+<section><h4>Von Hand führen</h4>{'<p class=status style="margin:0 0 8px">Motoren sind <b>aus</b>. Greifer an die '
+ 'richtige Stelle führen, festhalten, dann übernehmen.</p><div class=row style="margin:0">'
+ '<a class=go href="/cmd?a=fix">Fest + übernehmen</a></div>' if st.get("locker") else
+ '<p class=status style="margin:0 0 8px"><b>Arm vorher festhalten</b> – ohne Motoren fällt er herunter.</p>'
+ '<div class=row style="margin:0"><a href="/cmd?a=loose" style="background:#8a5a00">Arm locker</a></div>'}</section>
 <section><h4>Lage bewerten</h4>{chips}
 {"".join(f'<span class="chip on">{html.escape(t)}</span>' for t in own)}
 <form action=/cmd><input type=hidden name=a value=rate><input name=t placeholder="Notiz, z. B. Backe 3 mm zu weit links">
@@ -194,9 +198,10 @@ document.onkeydown=e=>{{if(e.target.tagName!='INPUT'&&K[e.key]){{e.preventDefaul
         import cv2
         self.jpg = cv2.imencode(".jpg", frame)[1].tobytes()
         self.state = state
-        with self.done:
-            self.seq += 1
-            self.done.notify_all()
+        self.seq += 1
+        ev, self.done_event = getattr(self, "done_event", None), None
+        if ev:
+            ev.set()
 
     def pause(self, arm, grab, H, d, g, cmd, z, out, k, ziel=0.0):
         """Arm steht unten, Greifer offen. Warten auf den Menschen. -> (aktion, verschiebung [längs, quer, z] mm,
@@ -206,7 +211,7 @@ document.onkeydown=e=>{{if(e.target.tagName!='INPUT'&&K[e.key]){{e.preventDefaul
         import roarm
         u = g / np.linalg.norm(g)
         left = np.array([-u[1], u[0]])
-        delta, ratings, n = np.zeros(3), [], 0
+        delta, ratings, n, hand = np.zeros(3), [], 0, False
         Hi = np.linalg.inv(H)
 
         def px(mm):
@@ -215,9 +220,9 @@ document.onkeydown=e=>{{if(e.target.tagName!='INPUT'&&K[e.key]){{e.preventDefaul
         def target():
             return np.array(cmd) + delta[0] * u + delta[1] * left
 
-        def snap(note):
+        def snap(note, locker=False):
             nonlocal n
-            p, _ = arm.settle()
+            p = arm.position() if locker else arm.settle()[0]
             img = fresh(grab)
             cv2.imwrite(f"{out}/r{k:02d}-lehren-{n:02d}.jpg", img)
             n += 1
@@ -227,7 +232,7 @@ document.onkeydown=e=>{{if(e.target.tagName!='INPUT'&&K[e.key]){{e.preventDefaul
                 cv2.drawMarker(img, tuple(map(int, px(p[:2]))), (220, 220, 0), cv2.MARKER_CROSS, 18, 2)
             x, y = map(int, px(g))
             crop = img[max(0, y - 150):y + 150, max(0, x - 200):x + 200]
-            self.show(cv2.resize(crop, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC), wartet=True, runde=k,
+            self.show(cv2.resize(crop, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC), wartet=True, runde=k, locker=locker,
                       hinweis=note, ziel=f"{ziel:.0f} mm", bewertungen=ratings,
                       verschoben=f"{delta[0]:+.0f} längs · {delta[1]:+.0f} quer",
                       hoehe=f"{delta[2]:+.0f} mm")
@@ -236,6 +241,8 @@ document.onkeydown=e=>{{if(e.target.tagName!='INPUT'&&K[e.key]){{e.preventDefaul
         p = snap("Arm wartet – Lage prüfen, verschieben, bewerten")
         while True:
             c = self.q.get()
+            if c.get("_fertig"):
+                self.done_event = c["_fertig"]
             a = c.get("a")
             if a == "jog":
                 if "d" in c:  # Bildrichtung -> Armrichtung: 20 px in die Richtung, per Einmessung in mm umrechnen
@@ -251,6 +258,18 @@ document.onkeydown=e=>{{if(e.target.tagName!='INPUT'&&K[e.key]){{e.preventDefaul
                 arm.move(*target(), z + delta[2] + JOG_LIFT)
                 arm.move(*target(), z + delta[2], spd=roarm.SPEED_DOWN)
                 p = snap("verschoben")
+            elif a == "loose":  # Motoren aus: der Mensch führt den Greifer
+                arm.torque(False)
+                hand = True
+                p = snap("Motoren aus – Greifer führen, dann „Fest + übernehmen“", locker=True)
+            elif a == "fix":  # Motoren an, echte Position als neue Lage übernehmen
+                arm.torque(True)
+                time.sleep(0.3)
+                p, _ = arm.settle()
+                if p:
+                    e = np.array(p[:2]) - cmd
+                    delta[:] = [e @ u, e @ left, p[2] - z]
+                p = snap("von Hand geführt und übernommen")
             elif a == "rate":
                 t = c.get("t", "").strip()
                 if t in ratings:
@@ -259,9 +278,10 @@ document.onkeydown=e=>{{if(e.target.tagName!='INPUT'&&K[e.key]){{e.preventDefaul
                     ratings.append(t)
                 p = snap("bewertet")
             elif a in ("grip", "skip", "stop"):
+                arm.torque(True)  # nie locker weiter
                 self.show(fresh(grab), wartet=False, runde=k, bewertungen=ratings,
                           hinweis={"grip": "greift zu …", "skip": "übersprungen", "stop": "Serie endet"}[a])
-                return a, delta.round(1).tolist(), ratings, p
+                return a, delta.round(1).tolist(), ratings + (["von Hand geführt"] if hand else []), p
 
 
 def run(rounds, radial=0.0, teach=None):
@@ -554,6 +574,12 @@ def selftest():
 
         def settle(self):
             return self.pos, 0.1
+
+        def position(self):
+            return self.pos
+
+        def torque(self, on):
+            self.on = on
     arm = Arm()
     stick = [(250, -5), (350, -5), (350, 5), (250, 5)]
     # Lehr-Pause übers Netz: verschieben (Arm fährt, neues Bild), bewerten, zugreifen
@@ -577,6 +603,19 @@ def selftest():
     # Bild (1 px = 1 mm, x = Arm-x): rechts im Bild = +x = weiter weg, runter im Bild = +y = links vom Arm
     assert action == "grip" and moved == [5.0, 1.0, 0.0] and ratings == ["gut"], res
     assert np.allclose(pos[:2], (305.0, 4.0)), pos  # Fake bleibt 5 mm in -y hinter dem Befehl
+    # von Hand führen: locker, Mensch schiebt den Greifer nach (310, -12), fest -> Verschiebung = dorthin
+    with tempfile.TemporaryDirectory() as out:
+        t = threading.Thread(target=lambda: res.update(r=ui.pause(arm, lambda: frame, np.diag([1e-3, 1e-3, 1.0]), d,
+                                                                   np.array([300.0, 0.0]), (300.0, 8.0), 0.0, out, 2)))
+        t.start()
+        urllib.request.urlopen("http://127.0.0.1:18081/cmd?a=loose", timeout=20).read()
+        assert arm.on is False and b"Fest + \xc3\xbcbernehmen" in urllib.request.urlopen("http://127.0.0.1:18081/").read()
+        arm.pos = (310.0, -12.0, 4.0)
+        for q in ("a=fix", "a=grip"):
+            urllib.request.urlopen(f"http://127.0.0.1:18081/cmd?{q}", timeout=20).read()
+        t.join(5)
+    action, moved, ratings, pos = res["r"]
+    assert arm.on and moved == [10.0, -20.0, 4.0] and ratings == ["von Hand geführt"], res
     assert b"Greifen lehren" in urllib.request.urlopen("http://127.0.0.1:18081/", timeout=5).read()
     print("ok")
 
