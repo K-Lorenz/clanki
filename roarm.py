@@ -40,7 +40,7 @@ def set_table_height(z_table_mm):
     Z_PUSH = max(z_table_mm + PUSH_TABLE, Z_FLOOR)
 GRIP_OPEN, GRIP_CLOSED = 1.57, 3.14   # rad, aus json_cmd.h ("release"/"grab")
 GRIP_HALF = GRIP_OPEN  # rad: Öffnung zum Greifen/Loslassen. Halb offen (2.3) war schneller, aber zu knapp (05.12.)
-HANDOVER = (300.0, 0.0, 200.0)        # mm: Übergabepose ohne gesehene Hand: geradeaus nach vorn zur Person
+HANDOVER = (-300.0, 0.0, 200.0)       # mm: Übergabepose ohne gesehene Hand: nach hinten zur Person (steht hinter dem Arm)
 # Ruhepose (rad, per Gelenkwinkel T:102): Oberarm senkrecht hoch, Unterarm senkrecht nach unten eingeklappt - steht
 # schmal neben dem Sockel und stört die Tischkamera nicht (Konrad 05.12.). base, shoulder (+ = runter), elbow (+ = runter,
 # 1.57 = waagerecht, 3.14 = senkrecht nach unten). Kalibrierknopf

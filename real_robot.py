@@ -78,7 +78,9 @@ def load_front_calib():
 # Konrad 05.12. nachmittags (neuer Tisch): Kamera 33 cm vor dem Arm, 61 cm über dem Tisch (Tisch 11,4 cm unter der
 # Arm-Basis), Arm zeigt zur Kamera, beide schauen nach vorn
 CAM_IN_ARM = (0.33, 0.0, 0.61 - 0.114)  # m: Vorderkamera im Arm-System (x = Arm geradeaus, y links, z hoch)
-CAM_YAW = 0.0       # Grad: Blickrichtung der Kamera im Arm-System (links positiv)
+# Konrad 05.12. abends: Arm fuhr zur Hand in die falsche Richtung - die Person steht HINTER dem Arm (vom
+# Werkzeugtisch aus gesehen), die Kamera schaut also entgegen der Armrichtung
+CAM_YAW = 180.0     # Grad: Blickrichtung der Kamera im Arm-System (links positiv)
 HAND_AHEAD = 0.30   # m: so weit hält man die Hand vor den Körper (LiDAR misst den Körper); 05.12.: 0.25 lag zu weit weg
 REACH = (0.15, 0.40)  # m: waagerechte Reichweite des Arms mit Werkzeug
 HAND_Z = (0.00, 0.30)  # m: Höhe über der Arm-Basis, in der übergeben wird
@@ -1432,17 +1434,18 @@ elif __name__ == "__main__":
     assert track((0.0, 0.8), room + [(math.radians(5), 0.7)]) == (math.radians(5), 0.7)
     assert track((0.0, 0.8), room) is None
     assert track((0.0, 2.5), room + [(0.0, 2.5)]) is None  # weit weg: das kann die Kamera
-    # Hand -> Übergabepunkt. Kamera vor dem Arm, gleiche Blickrichtung: Hand mittig im Bild, 0,6 m vor der Kamera
-    # -> geradeaus vor dem Arm, in die Reichweite geklemmt; Hand rechts im Bild -> Arm nach rechts (y < 0)
+    # Hand -> Übergabepunkt. Kamera schaut entgegen der Armrichtung (CAM_YAW 180): Hand mittig im Bild, 0,6 m vor
+    # der Kamera -> hinter der Arm-Basis (x < 0); Hand rechts im Bild -> vom Arm aus links (y größer)
     from types import SimpleNamespace
     fake = SimpleNamespace(_hand=((640, 480), (960, 1280), time.monotonic()), person=lambda: (0.0, 0.6 + HAND_AHEAD),
                            lidar=SimpleNamespace(points=[]))
     x, y, z = RealRobot.hand_target(fake)
     off = math.radians(FRONT_OFFSET)  # kalibrierte Verdrehung der Kamera verschiebt die Mitte etwas
-    assert abs(math.hypot(x, y) - REACH[1] * 1000) < 1 and abs(math.atan2(y, x)) < abs(off) + 0.05, (x, y, z)
+    want = CAM_IN_ARM[0] - 0.6  # m: Kamera-x minus Abstand der Hand
+    assert x < 0 and abs(x - want * 1000) < 30 and abs(math.atan2(y, -x)) < abs(off) + 0.12, (x, y, z)
     fake._hand = ((1100, 300), (960, 1280), time.monotonic())  # Hand rechts oben im Bild
     x2, y2, z2 = RealRobot.hand_target(fake)
-    assert y2 < y and z2 >= z, (x2, y2, z2)
+    assert y2 > y and z2 >= z, (x2, y2, z2)
     fake._hand = ((640, 480), (960, 1280), time.monotonic() - 5)
     fake.person = lambda: None
     assert RealRobot.hand_target(fake) is None  # alte Sichtung, keine Person: nichts
