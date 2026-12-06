@@ -16,6 +16,7 @@ class FaceState:
         self._face_lock = threading.Lock()
         self._mechanism_face = None  # nur im Hauptthread gesetzt
         self._reaction, self._reaction_until = None, 0.0
+        self._happy_after_search = False
         self._stopped_until = 0.0
         self._awake_at = clock()
         self._listening = False
@@ -28,6 +29,7 @@ class FaceState:
             now = self._clock()
             stopped = now < self._stopped_until
             reaction = self._reaction if now < self._reaction_until else None
+            happy_after_search = self._happy_after_search and reaction == "happy"
             sleepy = now - self._awake_at >= FACE_SLEEP_AFTER
             listening = self._listening
             speaking = now < self._speaking_until
@@ -45,6 +47,8 @@ class FaceState:
         if self.state == "DRIVE":
             if self.timer > FACE_LOST_AFTER:
                 return "worried"
+            if happy_after_search:
+                return "happy"
             v, w = self.cmd
             if abs(w) >= FACE_TURN_AT or (v == 0 and w != 0):
                 return "turn_left" if w > 0 else "turn_right"
@@ -70,6 +74,7 @@ class FaceState:
                 now = self._clock()
                 if (active and self.state == "IDLE" and self._mechanism_face is None
                         and now - self._awake_at >= FACE_SLEEP_AFTER):
+                    self._happy_after_search = False
                     self._reaction = "surprised"
                     self._reaction_until = now + FACE_REACTION_TIMES["surprised"]
                 self._awake_at = now
@@ -85,11 +90,23 @@ class FaceState:
             else:
                 self._speaking_until = 0.0
 
-    def _react(self, face):
+    def _react(self, face, *, after_search=False):
         with self._face_lock:
+            now = self._clock()
+            if after_search and self._stop_pending:
+                return
+            if face == "excited" and self._happy_after_search and now < self._reaction_until:
+                return  # Direkt nach dem Wiederfinden kann Clanki bereits angekommen sein.
+            self._happy_after_search = after_search
             self._reaction = face
-            self._awake_at = self._clock()
+            self._awake_at = now
             self._reaction_until = self._awake_at + FACE_REACTION_TIMES[face]
+
+    def _clear_search_joy(self):
+        with self._face_lock:
+            if self._happy_after_search:
+                self._happy_after_search = False
+                self._reaction_until = 0.0
 
     def _keep_awake(self):
         with self._face_lock:
@@ -99,4 +116,5 @@ class FaceState:
         with self._face_lock:
             self._awake_at = self._clock()
             self._stopped_until = self._awake_at + FACE_STOP_TIME
+            self._happy_after_search = False
             self._reaction_until = 0.0

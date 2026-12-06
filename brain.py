@@ -14,7 +14,7 @@ from collections import deque
 
 from alignment import DEFAULT_TOLERANCE_DEG, axis_error, plan_nudge
 from direct_motion import DirectCommands
-from face_state import FACE_SLEEP_AFTER, FaceState
+from face_state import FACE_LOST_AFTER, FACE_SLEEP_AFTER, FaceState
 
 V_MAX = 0.8        # m/s im Freien
 SLOW_FROM = 1.5    # ab hier bremsen (m, LiDAR vorn)
@@ -75,6 +75,7 @@ class Brain(FaceState, DirectCommands):
         self.timer = 0.0
         self.cmd = (0.0, 0.0)
         self.last = None
+        self._searched_for_person = False
         self.operator_status = ""
         self._last_nudge = None
 
@@ -285,13 +286,17 @@ class Brain(FaceState, DirectCommands):
                 self._align_tool(self._align_names[0], pickup=False)
 
         elif self.state == "FIND_PERSON":
-            if r.person():
+            if p := r.person():
+                self.last = p
+                if self._searched_for_person:
+                    self._react("happy", after_search=True)
                 self._to("DRIVE")
             elif self.timer > SEARCH_TIMEOUT:
                 self._drive(0, 0)
                 self._say("lost")
                 self._to("IDLE")
             else:
+                self._searched_for_person = True
                 self._drive(0, SEARCH_W)
 
         elif self.state == "DRIVE":
@@ -302,9 +307,11 @@ class Brain(FaceState, DirectCommands):
                 # Person kurz aus dem Bild (z. B. beim Ausweichen): letzte Position mit eigener Bewegung fortschreiben
                 v, w = self.cmd
                 self.last = (self.last[0] - w * dt, self.last[1] - v * dt)
+                if self.timer > FACE_LOST_AFTER:
+                    self._clear_search_joy()
                 if self.timer > LOST_TIMEOUT:
                     self._drive(0, 0)
-                    self._to("FIND_PERSON")
+                    self._to("FIND_PERSON", target_lost=True)
                     return
             bearing, dist = self.last
             if dist < self.best - PROGRESS:
@@ -316,7 +323,7 @@ class Brain(FaceState, DirectCommands):
             if dist <= ARRIVE_AT:
                 self._drive(0, 0)
                 if p is None:
-                    self._to("FIND_PERSON")
+                    self._to("FIND_PERSON", target_lost=True)
                 elif self.goal == "come":
                     self._say("here")
                     self._to("IDLE")
@@ -507,7 +514,10 @@ class Brain(FaceState, DirectCommands):
             self._drive(0, 0)
             self._to("RELEASE")
 
-    def _to(self, state):
+    def _to(self, state, *, target_lost=False):
+        if state == "FIND_PERSON":
+            self._searched_for_person = target_lost
+            self._clear_search_joy()
         self.state, self.timer = state, 0.0
         self._keep_awake()
         if state == "DRIVE":
