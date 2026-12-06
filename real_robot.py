@@ -602,7 +602,8 @@ class RealRobot:
         self.front_person = chosen[0] if chosen else None
         dets = [d for d in dets if d["name"] != "person" or d is self.front_person]
         self.front_view = (frame, dets, v)
-        hd = vision.main_hand(dets, self.front_person)
+        gefunden = vision.main_hand(dets, self.front_person, getattr(self, "_hand_seite", None))
+        hd, self._hand_seite = gefunden if gefunden else (None, getattr(self, "_hand_seite", None))
         self._gesture_hand = (hd, frame.shape[:2], stamp) if hd else None
         if hd:
             self._hand = (hd, frame.shape[:2], stamp)

@@ -87,19 +87,31 @@ def decode_pose(outs, in_w, in_h, conf):
     return [(float(score[i]), boxes[i], points) for i, points in zip(idx, k)]
 
 
-def hand(kpts, conf=KPT_CONF):
-    """Hingehaltene Hand einer Person: (x, y) in Pixeln oder None. Von den sichtbaren Handgelenken das höhere
-    (eine hängende Hand ist auf Hüfthöhe; zur Kamera ausgestreckt wirkt der Arm im Bild verkürzt, daher nicht
-    nach Armlänge im Bild wählen). Die Hand liegt ein Stück hinter dem Handgelenk in Unterarm-Richtung."""
+HAND_WECHSEL = 0.15  # Kalibrierknopf: Anteil der Rumpfhöhe, um den die andere Hand höher sein muss, damit gewechselt wird
+
+
+def hand(kpts, conf=KPT_CONF, seite=None):
+    """Hingehaltene Hand einer Person: ((x, y) in Pixeln, seite 0/1) oder None. Von den sichtbaren Handgelenken das
+    höhere (eine hängende Hand ist auf Hüfthöhe; zur Kamera ausgestreckt wirkt der Arm im Bild verkürzt, daher nicht
+    nach Armlänge im Bild wählen). seite = bisher gewählte Hand: bei ihr bleiben, solange sie zu sehen ist und die
+    andere nicht deutlich (HAND_WECHSEL der Rumpfhöhe) höher ist - sonst sprang die Wahl zwischen ähnlich hohen
+    Händen hin und her (06.12.). Die Hand liegt ein Stück hinter dem Handgelenk in Unterarm-Richtung."""
     k = np.asarray(kpts)
-    best = None
-    for w, e in zip(WRISTS, ELBOWS):
+    kandidaten = {}
+    for i, (w, e) in enumerate(zip(WRISTS, ELBOWS)):
         if k[w, 2] < conf:
             continue
         tip = k[w, :2] + 0.35 * (k[w, :2] - k[e, :2]) if k[e, 2] >= conf else k[w, :2]
-        if best is None or k[w, 1] < best[0]:
-            best = (k[w, 1], (float(tip[0]), float(tip[1])))
-    return best[1] if best else None
+        kandidaten[i] = (float(k[w, 1]), (float(tip[0]), float(tip[1])))
+    if not kandidaten:
+        return None
+    best = min(kandidaten, key=lambda i: kandidaten[i][0])
+    if seite in kandidaten and best != seite:
+        sichtbar = [j for j in (*SHOULDERS, *HIPS) if k[j, 2] >= conf]
+        rumpf = (np.ptp(k[sichtbar, 1]) if len(sichtbar) >= 2 else 0.0) or 100.0
+        if kandidaten[seite][0] - kandidaten[best][0] < HAND_WECHSEL * rumpf:
+            best = seite
+    return kandidaten[best][1], best
 
 
 def person_of(d, shape):
@@ -274,14 +286,15 @@ class WhiteCapTracker:
         return chosen, False
 
 
-def main_hand(dets, person=None):
-    """Hingehaltene Hand der Hauptperson (person = ihre Erkennung, sonst die mit der höchsten Box), oder None."""
+def main_hand(dets, person=None, seite=None):
+    """Hingehaltene Hand der Hauptperson (person = ihre Erkennung, sonst die mit der höchsten Box): ((x, y), seite)
+    oder None; seite = bisher gewählte Hand (siehe hand)."""
     if person is None:
         chosen = choose_person([d for d in dets if d.get("kpts") is not None], (1, 1))
         person = chosen[0] if chosen else None
     if person is None or person.get("kpts") is None:
         return None
-    return hand(person["kpts"])
+    return hand(person["kpts"], seite=seite)
 
 
 def person_detector():
@@ -611,6 +624,7 @@ def draw(frame, dets, vision, main=None):
                     cv2.FONT_HERSHEY_SIMPLEX, 0.7, (60, 200, 255), 2)
     hd = main_hand(dets, main)
     if hd:
+        hd = hd[0]
         cv2.circle(frame, (int(hd[0]), int(hd[1])), 18, (0, 255, 255), 3)
         cv2.putText(frame, "Hand", (int(hd[0]) + 22, int(hd[1])), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
 
@@ -687,8 +701,14 @@ def selftest():
     for i, (x, y) in {5: (100, 100), 6: (160, 100), 11: (105, 220), 12: (155, 220), 7: (95, 160), 9: (95, 210),
                       8: (200, 110), 10: (250, 115)}.items():
         k[i] = (x, y, 0.9)
-    hx, hy = hand(k)
-    assert hx > 250 and abs(hy - 116.75) < 1, (hx, hy)
+    (hx, hy), seite = hand(k)
+    assert hx > 250 and abs(hy - 116.75) < 1 and seite == 1, (hx, hy)
+    # Hysterese: linke Hand nur ein wenig höher als die gewählte rechte -> bei rechts bleiben; deutlich höher -> wechseln
+    k[9] = (95, 112, 0.9)  # 4,75 px höher, Rumpf 120 px
+    assert hand(k)[1] == 0 and hand(k, seite=1)[1] == 1
+    k[9] = (95, 80, 0.9)   # 36,75 px höher (> 15 % von 120)
+    assert hand(k, seite=1)[1] == 0
+    k[9] = (95, 210, 0.9)
     k[9:11, 2] = 0.1  # keine Handgelenke sichtbar
     assert hand(k) is None
     # Hauptperson: ohne Abstandsmessung die größte Box, mit LiDAR-Abstand die nächste
