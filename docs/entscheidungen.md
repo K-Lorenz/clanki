@@ -34,7 +34,10 @@ Ein durchgehender Ablauf: *„Hey Clanki, bring mir die Ratsche.“* → Clanki 
 | Person erkennen | YOLO auf dem Hailo (Klasse „person“) | am Laptop vorerst YOLOE mit Text-Prompt „person“ |
 | Werkzeuge erkennen | OpenCV trennt sie vom hellen Tisch, DINOv2 erkennt sie an angelernten Vorlagen (`table.py`) | YOLOE mit Text-Prompts verwechselte die ähnlichen Werkzeuge (rot-schwarze Griffe), YOLOE mit Bild-Prompts ebenso; DINOv2-Wiedererkennung: 20/21 richtig |
 | Werkzeuge ablegen | flach, ohne Berührung, in markierter Zone, radial zur Arm-Basis | Bin-Picking aus einer Kiste ist in 47 h unrealistisch |
-| Greifpunkt | dickste Stelle nahe dem Schwerpunkt (Distanztransformation), Winkel aus lokaler Hauptachse; Pixel → Arm-mm per Homographie aus der Einmessseite (`/armcal`), Versatz + Greifhöhe in `/armtest` | Rechteckmitte lag bei Zange/Schlüssel neben dem Werkzeug |
+| Greifpunkt | angeklickte Stelle (Anlernen), sonst dickste Stelle nahe dem Schwerpunkt (Distanztransformation); Winkel aus lokaler Hauptachse | Rechteckmitte lag bei Zange/Schlüssel neben dem Werkzeug; Lernen aus jedem Griff (06.12. entfernt) hatte unsichtbar am alten Tisch gelernt |
+| Greifen einmessen | von Hand (Seite „Greifen“, `greifen.py`): Greifermitte auf 5–6 Marken führen → Homographie + Tischebene, dann 3 geführte Griffe → Versatz quer/entlang/Höhe | automatische Einmessung lag 40–55 mm daneben; Bezugspunkt von x/y/z am RoArm ist nirgends dokumentiert – Handführung misst genau den Punkt, der später angefahren wird |
+| Greifpfad (06.12.) | einfach: bis 45° schräg greifen, darüber ums Geradelegen bitten; Fehlgriff = Greifer ganz zu → hoch, neu erkennen, neu greifen (max. 3) | nach neuem Tisch griff der Arm daneben; 12°-Ausrichtung mit Schubsen (nur Stub), Sperrzonen, Empfänger-Prüfung beim Greifen und Kamera-Nachmessen machten den Pfad undurchschaubar. Schubsen kommt später |
+| Weboberfläche (06.12.) | vier Seiten: Stream, Steuern, Anlernen, Greifen; Kopfzeile nur Status + Stopp | Taskmanager, Temperaturen, Lautstärke, Reset, Regler und 3D-Ansicht entfernt – zu viel für die Demo |
 
 ## Gelernt
 
@@ -47,6 +50,4 @@ Ein durchgehender Ablauf: *„Hey Clanki, bring mir die Ratsche.“* → Clanki 
 ## Offen
 
 - Personenerkennung auf den Hailo portieren (Pi 5 aufsetzen).
-- Entzerrung der Tischkamera (120°-Optik).
-- `Robot`-Implementierung für die echte Hardware (Fahrbasis, RoArm-M2).
-- Tischmarken nachmessen (`TABLE_MARKS`) und kalibrieren.
+- Schubsen schräg liegender Werkzeuge am echten Arm.

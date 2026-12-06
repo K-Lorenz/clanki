@@ -8,7 +8,6 @@ import re
 
 from elevenlabs import ElevenLabs
 
-from alignment import DEFAULT_TOLERANCE_DEG
 from brain import FOLLOW_NAMES
 from robot import TOOLS
 from voice import ENV, load_env
@@ -39,11 +38,7 @@ ratchet = Bit-Ratsche, pump_pliers = Wasserpumpenzange, pliers = Kombizange.
    nur als Wissen nutzen (z. B. wenn die Person nachfragt).
 6. Will die Person nichts mehr ("passt", "tschüss", "lass mich", "später"): kurz verabschieden. Auflegen tut der
    Roboter selbst, erst wenn die Übergabe fertig ist. Frag nie "Bist du noch da?".
-7. Richtest du alle Werkzeuge auf dem Tisch aus, nutze align_all. Prüfst du ein bestimmtes Werkzeug und richtest es bei Bedarf
-   auf dem Tisch aus, nutze check_tool. Die Werkzeuge bleiben liegen.
-8. Nennt die Person eine zulässige Abweichung, übergib sie bei align_all, check_tool oder bring_tool als
-   tolerance_deg in Grad. Ohne Gradangabe lässt du diesen Parameter weg.
-9. Zum Ein- oder Ausschalten des Lichts am Greifarm nutze set_light. Setze enabled zum
+7. Zum Ein- oder Ausschalten des Lichts am Greifarm nutze set_light. Setze enabled zum
    Einschalten auf true und zum Ausschalten auf false."""
 
 
@@ -57,7 +52,7 @@ Zum Fahren nutze move mit direction forward oder backward. Die Strecke liegt üb
 Ohne Streckenangabe sind es 0,25 Meter. Zum Schalten der Lampe nutze set_light mit enabled true oder false.
 Für einen Fistbump nutze fistbump. „Folge mir“ verwendet clanki_follow_person ohne Parameter.
 Nur bei ausdrücklicher Zielwahl übergib appearance mit person, white_cap oder red_hair.
-Der Tisch ist eine feste Werkzeugablage. Werkzeuge darauf sehen, prüfen, ausrichten und bringen ist möglich.
+Der Tisch ist eine feste Werkzeugablage. Werkzeuge darauf sehen und bringen ist möglich. Liegt ein Werkzeug zu schräg, bittet der Roboter, es gerade hinzulegen.
 Der Roboter kann Direktbefehle schon beim Transkript ausführen. Melden Client oder Roboter die Bearbeitung,
 nutze das gemeldete Ergebnis für die Antwort und führe den Befehl für diesen Auftrag kein zweites Mal aus.
 Melde eine Ausführung nur nach Rückmeldung des Werkzeugs. Ein gestarteter Auftrag ist noch nicht fertig.
@@ -86,7 +81,7 @@ PROMPT = command_prompt(BASE_PROMPT)
 
 
 def client_tool(name, description, param=None, param_description=None, values=None, *,
-                tolerance=False, param_type="string", optional=None, required=True):
+                param_type="string", optional=None, required=True):
     tool = {"type": "client", "name": name, "description": description,
             "expects_response": True, "response_timeout_secs": 10}
     properties = {}
@@ -94,8 +89,6 @@ def client_tool(name, description, param=None, param_description=None, values=No
         properties[param] = {"type": param_type, "description": param_description}
         if values is not None:
             properties[param]["enum"] = values
-    if tolerance:
-        optional = ("tolerance_deg", f"Zulässige Abweichung von der radialen Lage in Grad (0 bis 90, Standard {DEFAULT_TOLERANCE_DEG:g}).")
     if optional:
         key, detail = optional
         properties[key] = {"type": "number", "description": detail}
@@ -106,11 +99,7 @@ def client_tool(name, description, param=None, param_description=None, values=No
 
 TOOL_DEFS = [
     client_tool("bring_tool", "Fährt zur Person und reicht ihr dort ein Werkzeug vom eigenen Tisch (auch bei 'gib mir …').",
-                "tool", "Welches Werkzeug die Person will", TOOLS, tolerance=True),
-    client_tool("check_tool", "Prüft ein Werkzeug und richtet es bei zu großer Abweichung auf dem Tisch aus.",
-                "tool", "Welches Werkzeug geprüft werden soll", TOOLS, tolerance=True),
-    client_tool("align_all", "Prüft alle erkannten Werkzeuge und richtet sie bei Bedarf auf dem Tisch aus.",
-                tolerance=True),
+                "tool", "Welches Werkzeug die Person will", TOOLS),
     client_tool("come_here", "Fährt einmal zur erfassten Position der gewählten Zielperson."),
     client_tool("clanki_follow_person", "Folgt der gewählten Zielperson fortlaufend.",
                 "appearance", "Nur bei ausdrücklicher Zielwahl angeben.", list(FOLLOW_NAMES), required=False),

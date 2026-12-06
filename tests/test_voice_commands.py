@@ -22,7 +22,6 @@ class DirectVoiceTests(unittest.TestCase):
             ("Nein, stopp!", "stop", {}),
             ("Stopp, stopp!", "stop", {}),
             ("Bring mir die Ratsche", "bring_tool", {"tool": "ratchet"}),
-            ("Richte alle Werkzeuge aus", "align_all", {}),
         ]
         for text, tool, args in examples:
             with self.subTest(text=text):

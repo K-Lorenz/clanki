@@ -4,7 +4,6 @@ import re
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor
 
-from alignment import DEFAULT_TOLERANCE_DEG
 
 
 _ONES = "null eins zwei drei vier fünf sechs sieben acht neun".split()
@@ -101,11 +100,9 @@ def direct_command(text):
         return "grip", {}
     if text in ("was siehst du", "welche werkzeuge siehst du", "schau auf den tisch"):
         return "what_do_you_see", {}
-    if text in ("richte alle werkzeuge aus", "richte die werkzeuge aus", "alle werkzeuge ausrichten"):
-        return "align_all", {}
-    tool = re.fullmatch(r"(bring(?:e)?|hol(?:e)?|gib|prüfe?) (?:mir )?(?:(?:den|die|das|einen|eine|ein) )?(.+)", text)
+    tool = re.fullmatch(r"(bring(?:e)?|hol(?:e)?|gib) (?:mir )?(?:(?:den|die|das|einen|eine|ein) )?(.+)", text)
     if tool and tool[2] in _TOOLS:
-        return ("check_tool" if tool[1].startswith("prüf") else "bring_tool"), {"tool": _TOOLS[tool[2]]}
+        return "bring_tool", {"tool": _TOOLS[tool[2]]}
     return None
 
 
@@ -114,9 +111,7 @@ class VoiceCommands:
 
     def __init__(self, brain):
         self.handlers = {
-            "bring_tool": lambda p: brain.bring(p.get("tool", ""), p.get("tolerance_deg", DEFAULT_TOLERANCE_DEG)),
-            "check_tool": lambda p: brain.check_tool(p.get("tool", ""), p.get("tolerance_deg", DEFAULT_TOLERANCE_DEG)),
-            "align_all": lambda p: brain.align_all(p.get("tolerance_deg", DEFAULT_TOLERANCE_DEG)),
+            "bring_tool": lambda p: brain.bring(p.get("tool", "")),
             "come_here": lambda p: brain.come(),
             "release": lambda p: brain.release(),
             "stop": lambda p: brain.stop(),
@@ -168,7 +163,7 @@ class VoiceCommands:
             name, params = command
             pending = Future()
             self.last_direct = (name, pending)
-            if on_result is not None and name in ("what_do_you_see", "set_light", "bring_tool", "check_tool", "align_all"):
+            if on_result is not None and name in ("what_do_you_see", "set_light", "bring_tool"):
                 # Der SDK-Thread empfängt auch den nächsten Stopp. Kamera und serielle
                 # Lampenzugriffe laufen separat, in der Reihenfolge der Sprachaufträge.
                 self.worker.submit(self._background, name, params, pending, on_result)

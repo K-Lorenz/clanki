@@ -1,14 +1,10 @@
-import tempfile
 import threading
 import unittest
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from arm_workspace import Workspace
 from brain import Brain
-from real_robot import PickObservation, RealRobot
-from roarm import FakeSerial, RoArm
+from real_robot import RealRobot
 
 
 class HandoverStopTests(unittest.TestCase):
@@ -22,7 +18,8 @@ class HandoverStopTests(unittest.TestCase):
         r.front_active = r.table_active = r.manual_grip = False
         r.v = r.w = r._arm_jobs = r._busy_until = 0
         r.base = None
-        r.arm_dev = Mock()
+        r.calibrating = False
+        r.arm_dev = Mock(loose=False)
         r.arm_dev.position.return_value = (215, 0, 100)
         r.hand_target = Mock(return_value=(310, 0, 100))
         r._arm_job = Mock()  # Auftrag wird im Test gezielt nach der Einreihung gestartet.
@@ -89,8 +86,8 @@ class HandoverStopTests(unittest.TestCase):
 
     def test_pick_does_not_append_direct_handover_when_stopped_after_grasp(self):
         r = self.robot
-        r.arm, r.holding, r._corr = "home", None, None
-        r._alignment_snapshot = {"pliers": PickObservation(SimpleNamespace(grasp_xy=(.25, 0)), None, {}, None)}
+        r.arm, r.holding = "home", None
+        r.greifen = SimpleNamespace(fertig=True, ziel=lambda x, y: (x, y, 10.0))
         self.assertTrue(r.arm_pick("pliers", .25, 0))
         def pick(*args, **kwargs):
             self.brain.stop()
@@ -100,17 +97,6 @@ class HandoverStopTests(unittest.TestCase):
         r.arm_dev.move.assert_not_called()
         r.arm_dev.handover.assert_not_called()
         self.assertEqual((r.holding, r.arm), ("pliers", "holding"))
-
-    def test_stop_during_driver_workspace_check_prevents_firmware_move(self):
-        r = self.robot
-        with tempfile.TemporaryDirectory() as folder:
-            dev = RoArm("memory", serial_cls=FakeSerial, calibration_path=Path(folder) / "missing.json")
-            zone = {"name": "Halter", "points_mm": [[200, 200, 100], [240, 240, 150]]}
-            dev.set_workspace(Workspace.from_record({"arm_workspace": {"zones": [zone]}}))
-            motion = r._begin_handover()
-            with patch.object(dev, "_start_pose", side_effect=lambda *args: self.brain.stop()):
-                self.assertFalse(dev.move(235, 0, 170, handover_motion=motion))
-            self.assertEqual(dev.s.sent, [])
 
     def test_wheels_brake_before_waiting_for_an_already_started_write(self):
         r = self.robot

@@ -11,26 +11,14 @@ import socket
 import sys
 import threading
 import time
-from contextlib import contextmanager, nullcontext
 from typing import TYPE_CHECKING, NamedTuple
 
-from alignment import ToolPose
-from audio_volume import OutputVolume
-from base import LEFT, RIGHT
-from process_monitor import ProcessMonitor
-from web_controls import LIVE_FRAME_SCRIPT, SYSTEM_BODY, VISION_CONTROLS, VOLUME_CONTROL, VOLUME_CSS, VOLUME_SCRIPT
 from robot import DETECTION_FPS_DEFAULT, FIST_OFFER_RANGE_MM, TOOLS, valid_scan
 from runtime_settings import SettingsWriteError, VISION_MODES
 
 if TYPE_CHECKING:
     from vision import PersonTrack, WhiteCapTracker
 
-
-class PickObservation(NamedTuple):
-    pose: ToolPose
-    frame: object
-    detection: dict
-    problem: str | None
 
 # Kalibrierknopf: welche Kamera wo steckt; pi0/pi1 = Flachbandkabel, 0/1/… = USB (/dev/videoN)
 FRONT_CAM = os.environ.get("CLANKI_FRONT_CAM", "pi0")
@@ -111,42 +99,16 @@ LIDAR_Z = CAM_IN_ARM[2] + 0.10  # m: Höhe der LiDAR-Ebene über der Arm-Basis (
 GRIP_CHECK = 0.5    # s: so oft prüfen, ob der Greifer das Werkzeug noch hält
 SLAM_HZ = 4.0       # Karten-Updates je Sekunde (jeder Scan = ~10/s fraß ein Viertel der CPU)
 DRIVE_V_MAX = 0.3   # m/s: Höchsttempo der echten Fahrbasis (Ablaufsteuerung plant mit bis zu 0,8)
-GRIP_DRIVE_SPEED = 0.05  # m/s, nur geradeaus beim Schließen der Backen
 DRIVE_W_MAX = 1.0   # rad/s
-CORRECT_MAX = 0.04  # m: größte Korrektur aus dem Nachmessen per Kamera (sonst Fehlmessung)
-PICK_CAM_MARGIN = 0.15  # rad: Greifer nur so knapp vor "leer" -> zur Sicherheit mit der Kamera nachsehen
-PICK_CHECK_M = 0.03  # liegt das Werkzeug nach dem Greifen noch so nah an der alten Stelle: daneben gegriffen
-GRASPLOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "grasplog")  # jeder Greifversuch: Bilder + Daten
-PICK_OFFSET = [0.0, 0.0]
-# mm quer zur Armrichtung (links positiv): eine Backe des RoArm-Greifers ist fest, die Mitte zwischen den
-# geöffneten Backen liegt neben der Armmitte. Mittig angefahren landet die feste Backe AUF dem Werkzeug und
-# schiebt es weg (grasplog 05.12.). Im Greiftest einstellbar, kommt aus calib.json
-GRIP_SIDE = [10.0]
-GRIP_ALONG = [0.0]  # mm entlang der Armrichtung (vom Arm weg positiv)
-
-
-def pick_mm(x, y):
-    """Werkzeugposition (m, Arm-System) -> Greifbefehl in mm: + Versatz (fest) + seitlich zur Armrichtung."""
-    from calibration_web import grip_target
-    return tuple(grip_target((x * 1000, y * 1000), PICK_OFFSET, GRIP_SIDE[0], GRIP_ALONG[0]))
-
-
 def load_table_height():
-    """Tischhöhe aus calib.json (Arm einmessen) an den Arm-Treiber geben."""
-    import json
+    """Tiefste Stelle der eingemessenen Tischfläche (greifen.py) als Untergrenze an den Arm-Treiber geben."""
+    import greifen
     import roarm
-    import vision
-    if os.path.exists(vision.CALIB):
-        with open(vision.CALIB, encoding="utf-8") as f:
-            c = json.load(f)
-        PICK_OFFSET[:] = c.get("pick_offset_mm", [0.0, 0.0])
-        GRIP_SIDE[0] = c.get("grip_side_mm", GRIP_SIDE[0])
-        GRIP_ALONG[0] = c.get("grip_along_mm", 0.0)
-        roarm.GRAB_TABLE = c.get("grab_table_mm", roarm.GRAB_TABLE)
-        z = c.get("z_table_mm")
-        if z is not None:
-            roarm.set_table_height(z)
-            log(f"Tischhöhe {z:.0f} mm: greift bei {roarm.Z_GRAB:.0f} mm, fährt an bei {roarm.Z_ABOVE:.0f} mm")
+    e = greifen.Einmessung.laden()
+    if e.fertig:
+        roarm.set_table_height(e.tiefster_tisch())
+        log(f"Tisch eingemessen ({len(e.punkte)} Punkte): nie tiefer als {roarm.Z_FLOOR:.0f} mm")
+    return e
 
 
 def log(text):
@@ -172,10 +134,10 @@ class FollowFrame(NamedTuple):
 class RealRobot:
     def __init__(self, lidar=None, *, preferences=None):
         from lidar import Lidar
-        import calibration_web as cal
-        import vision
+        import greifen
         load_front_calib()
-        self.grasp_settings = cal.grasp_settings(cal.read_record(vision.CALIB)[0])
+        self.greifen = greifen.Einmessung.laden()
+        self.calibrating = False  # Seite /greifen bewegt gerade den Arm (Greiftest, geführter Griff)
         self.arm_error = None
         self.arm_block_reason = None
         self.arm_park_notice = None
@@ -196,7 +158,7 @@ class RealRobot:
             except Exception as e:
                 log(f"RoArm-Suche: {e}")
             log(f"RoArm an {self.arm_dev.s.port}" if self.arm_dev else "Kein RoArm gefunden, Arm bleibt Platzhalter")
-            load_table_height()
+            self.greifen = load_table_height()
         self.arm, self.holding = "home", None
         self.v = self.w = 0.0
         self._busy_until = 0.0
@@ -211,8 +173,6 @@ class RealRobot:
         self._fist_pose = None
         self.front_person = None  # Erkennung der Hauptperson (nächste per LiDAR), für die Anzeige
         self._arm_lock = threading.Lock()
-        self._grip_drive_lock = threading.RLock()
-        self._grip_drive_open = self._grip_driving = False
         self._handover_lock = threading.Lock()
         self._handover_motion = None
         self._handover_release = None
@@ -224,7 +184,6 @@ class RealRobot:
         self.table_watchers = 0  # offene MJPEG-Verbindungen der Tischansicht
         self.front_view = None
         self.table_dets = []
-        self._alignment_snapshot = {}  # letzte für den Werkzeugauftrag angeforderte Aufnahme
         self._tools_cache = None  # (zeitpunkt, ergebnis) der letzten Erkennung
         self._preferences = preferences
         self._vision_settings_lock = threading.Lock()
@@ -241,12 +200,11 @@ class RealRobot:
         self.slam = Slam()
         self._goal = None  # (x, y, zeitpunkt) in der Karte, von route()
         threading.Thread(target=self._map, daemon=True).start()
-        self._corr = None  # (werkzeug, (dx, dy) m): Korrektur aus dem Nachmessen per Kamera
         self.dropped = False  # Greifer ging leer zu, während er etwas halten sollte (Ablaufsteuerung reagiert)
         threading.Thread(target=self._watch_grip, daemon=True).start()
         if self.arm_dev:  # Erst nach der Initialisierung und nur bei freiem Arm parken.
             def initial_rest():
-                with cal.LOCK:
+                with greifen.LOCK:
                     if (not getattr(getattr(self, "vision_brain", None), "_restarting", False)
                             and self.arm == "home" and not self.busy() and not self.manual_grip
                             and not self._arm_lock.locked()):
@@ -254,13 +212,9 @@ class RealRobot:
             threading.Timer(0.5, initial_rest).start()
 
     def _initial_park(self, arm):
-        from roarm import MotionDenied, StartupParkDenied
+        from roarm import MotionDenied
         try:
             arm.park_at_startup()
-        except StartupParkDenied as exc:
-            self.arm_park_notice = f"Beim Start nicht geparkt. {exc}"
-            self.arm = "unparked"
-            log(self.arm_park_notice)
         except (MotionDenied, OSError) as exc:
             raise RuntimeError(f"Parken beim Start abgebrochen. {exc}") from exc
 
@@ -295,23 +249,19 @@ class RealRobot:
                 raise SettingsWriteError("Die Bildanalyse wurde umgestellt, konnte aber nicht gespeichert werden.") from exc
 
     def _apply_vision_mode(self, mode):
-        import calibration_web as cal
+        import greifen
         if mode not in VISION_MODES:
             raise ValueError("Unbekannter Modus für die Bilderkennung.")
-        with cal.LOCK, self._vision_lock:
+        with greifen.LOCK, self._vision_lock:
             if mode == self.vision_mode:
                 return
             brain = self.vision_brain
             reset = mode == "off" or self.vision_mode == "off"
             if mode == "off":
-                if brain and brain.state in ("ALIGN", "PICK", "HANDOVER", "WAIT_RECIPIENT", "RELEASE", "FISTBUMP"):
+                if brain and brain.state in ("PICK", "HANDOVER", "WAIT_RECIPIENT", "RELEASE", "FISTBUMP"):
                     raise RuntimeError(f"Der Armablauf {brain.state} benötigt noch die Bilderkennung.")
-                try:
-                    with calibration_access(self, "save"):
-                        self._cancel_handover()
-                        self.vision_mode = mode
-                except cal.CalibrationConflict as exc:
-                    raise RuntimeError(str(exc)) from exc
+                self._cancel_handover()
+                self.vision_mode = mode
             else:
                 self.vision_mode = mode
             if not reset:
@@ -322,7 +272,6 @@ class RealRobot:
             if self.front_view is not None:
                 self.front_view = (self.front_view[0], [], None)
             self.table_dets, self.table_frame, self._tools_cache = [], None, None
-            self._alignment_snapshot = {}
             self._table_stamp = 0.0
             self.front_active = False
         if mode == "off" and brain is not None and brain.state in ("FIND_PERSON", "DRIVE", "FOLLOW", "FIST_WAIT"):
@@ -438,27 +387,6 @@ class RealRobot:
         finally:
             self.table_active = False
 
-    def tool_poses(self):
-        import vision
-        with self._detect_lock:
-            generation = self._vision_generation
-            self._alignment_snapshot = {}
-            observation = self._observe_table()
-            if observation is None:
-                self._tools_cache = None
-                return {}
-            v, frame, dets = observation
-            positions = self._positions(v, frame, dets)
-            poses = v.tool_poses(dets)
-            snapshot = {name: PickObservation(poses[name], frame, det, self._check_detection(v.H, det))
-                        for name, det in vision._best_tools(dets).items() if name in poses}
-            with self._vision_lock:
-                if generation != self._vision_generation or self.vision_mode == "off":
-                    return {}
-                self._tools_cache = time.monotonic(), positions
-                self._alignment_snapshot = snapshot
-            return poses
-
     def _detect_tools(self):
         observation = self._observe_table()
         if observation is None:
@@ -486,24 +414,21 @@ class RealRobot:
         with self._table_lock:
             if self._table is None:
                 import vision
-                model = vision.Vision(("table",))
-                self._table = (model, lambda: model.rectify_table(grab()))
+                self._table = (vision.Vision(("table",)), grab)
             return self._table
 
     def table_raw_frame(self):
         return self.table_camera()()
 
-    def table_view_frame(self):
-        frame = self.table_raw_frame()
-        with self._table_lock:
+    table_view_frame = table_raw_frame
+
+    def reload_greifen(self):
+        """Nach dem Speichern der Einmessung: Arm-Untergrenze, Kamera-Abbildung und Erkennungen neu."""
+        with self._detect_lock, self._table_lock:
+            self.greifen = load_table_height()
             if self._table is not None:
-                model = self._table[0]
-            else:
-                if self._table_view is None:
-                    import vision
-                    self._table_view = vision.Vision(())
-                model = self._table_view
-        return model.rectify_table(frame)
+                self._table[0].reload_calib()
+            self.table_dets, self.table_frame, self._tools_cache = [], None, None
 
     def _map(self):
         """Jeden neuen LiDAR-Scan in die Karte: Selbstortung (slam.py)."""
@@ -532,10 +457,10 @@ class RealRobot:
             self._poll_grip()
 
     def _poll_grip(self):
-        import calibration_web as cal
+        import greifen
         import roarm
         # Speichern wartet auf eine kurze reine Rückfrage. Sie ist keine Armbewegung.
-        with cal.LOCK:
+        with greifen.LOCK:
             if self.arm not in ("holding", "handover") or not self.arm_dev or self.dropped:
                 return
             if not self._arm_lock.acquire(blocking=False):
@@ -694,8 +619,7 @@ class RealRobot:
 
     def drive(self, v, w):
         with DRIVE_CAL_LOCK:
-            if (self.arm == "fistbump" or ARMCAL["loose"] or ARMCAL.get("control_running")
-                    or ARMCAL.get("teach_running") or ARMCAL.get("auto") or ARMTEST["running"]):
+            if self.arm == "fistbump" or self.calibrating or (self.arm_dev is not None and self.arm_dev.loose):
                 v, w = 0.0, 0.0
             v = max(-DRIVE_V_MAX, min(DRIVE_V_MAX, v))
             w = max(-DRIVE_W_MAX, min(DRIVE_W_MAX, w))
@@ -705,71 +629,30 @@ class RealRobot:
             if self.base:
                 self.base.drive(v, w)
 
-    @contextmanager
-    def _grip_drive_window(self):
-        with self._grip_drive_lock:
-            self._grip_drive_open = True
-        try:
-            yield
-        finally:
-            with self._grip_drive_lock:
-                self._grip_drive_open = False
-                self.stop_grip_drive()
-
-    def stop_grip_drive(self):
-        with self._grip_drive_lock:
-            if self._grip_driving:
-                self._grip_driving = False
-                self.drive(0, 0)
-
-    def drive_during_grip(self, v, w):
-        from direct_motion import _motion_clear
-
-        with self._grip_drive_lock:
-            if not (v or w):
-                self.stop_grip_drive()
-                return True
-            if (not self._grip_drive_open or w or self.base is None
-                    or not _motion_clear(self.measured_scan(), turning=False, reverse=v < 0)):
-                self.stop_grip_drive()
-                return False
-            self.drive(math.copysign(min(abs(v), GRIP_DRIVE_SPEED), v), 0)
-            self._grip_driving = bool(self.v)
-            return self._grip_driving
-
-    def arm_nudge(self, name, nudge):
-        # ponytail: Die Kapselbewegung braucht kalibrierte Kontaktpunkte und eine geprüfte Tischhöhe am RoArm.
-        log(f"{name}: Ausrichtstoß am echten Arm noch nicht eingemessen.")
-        return False
-
-    def cancel_nudge(self):
-        # Es gibt keinen laufenden physischen Stoß. Vor dem nächsten Auftrag neu messen.
-        with self._detect_lock:
-            self._alignment_snapshot = {}
-
     def arm_pick(self, name, x, y):
-        import calibration_web as cal
+        """Werkzeug am Greifpunkt (x, y) m greifen (Ziel mit Versatz und Höhe aus greifen.py), danach mit dem
+        Werkzeug zur Hand bzw. in die Übergabepose. Ob er hält, sagt danach pick_ok()."""
+        if self.arm != "home" or self.holding is not None or self.busy() or self._arm_lock.locked():
+            return False
+        if self.arm_dev and not self.greifen.fertig:
+            log("Greifen: Tisch noch nicht eingemessen (Seite Greifen)")
+            return False
+        target = self.greifen.ziel(x * 1000, y * 1000) if self.greifen.fertig else None
+        self.holding, self.arm, self._grip_ok = name, "holding", False
+        mode = self._follow_mode
+        motion = self._begin_handover()
+        log(f"Arm greift {name} bei ({x:.3f}, {y:.3f}) m" + (
+            f" -> x {target[0]:.0f}, y {target[1]:.0f}, z {target[2]:.0f} mm" if target else ""))
 
         def job(a):
-            if motion.stopped.is_set() or (mode.lock_target and not self._recipient_ready(mode)):
+            import roarm
+            if motion.stopped.is_set():
                 self.holding, self.arm = None, "home"
-                self._attempt = None
                 return
-            def check_before_grip():
-                if motion.stopped.is_set() or (mode.lock_target and not self._recipient_ready(mode)):
-                    return False
-                self._measure_grip(name, (x, y), corr)
-                return not motion.stopped.is_set() and (not mode.lock_target or self._recipient_ready(mode))
-
-            options = {"at_bottom": check_before_grip}
-            brain = getattr(self, "vision_brain", None)
-            if brain is not None and brain.follow_settings.get("drive_while_gripping"):
-                options["grip_window"] = self._grip_drive_window
-            self._grip_ok = a.pick(*target_mm, **options)
+            self._grip_ok = a.pick(*target)
             log(f"Greifer hält etwas: {'ja' if self._grip_ok else 'nein'}")
             if self._grip_ok and not mode.lock_target and not motion.stopped.is_set():
-                # aus dem Kamerabild und gleich dahin, wo übergeben wird: zur Hand, wenn sie schon zu sehen ist
-                import roarm
+                # gleich dahin, wo übergeben wird: zur Hand, wenn sie schon zu sehen ist
                 t = self.hand_target()
                 if motion.stopped.is_set():
                     return
@@ -778,127 +661,22 @@ class RealRobot:
                     a.move(*t, spd=roarm.SPEED_CARRY, handover_motion=motion)
                 else:
                     a.handover(handover_motion=motion)
-        # Von der Freigabe und Zielrechnung bis zur Reservierung darf kein Profilwechsel dazwischenkommen.
-        with cal.LOCK, self._detect_lock, self._vision_lock:
-            picked = self._alignment_snapshot.pop(name, None)
-            self._alignment_snapshot.clear()
-            if (self.vision_mode == "off" or not picked or picked.problem or (x, y) != picked.pose.grasp_xy
-                    or self.arm != "home" or self.holding is not None or self.manual_grip
-                    or self.busy() or self._arm_lock.locked() or self.v or self.w):
-                return False
-            self.holding, self.arm = name, "holding"
-            self._pick_xy, self._grip_ok = (x, y), False
-            self._attempt = (picked.frame, picked.detection)
-            corr = self._corr[1] if self._corr and self._corr[0] == name else (0.0, 0.0)
-            target_mm = pick_mm(x + corr[0], y + corr[1])
-            mode = self._follow_mode
-            motion = self._begin_handover()
-            log(f"Arm greift {name} bei ({x:.2f}, {y:.2f}) m")
-            if corr != (0.0, 0.0):
-                log(f"Korrigiere um {corr[0] * 1000:+.0f} / {corr[1] * 1000:+.0f} mm (Kamera)")
-            self._arm_job(job, 2.5)
-            return True
-
-    def _measure_grip(self, name, target, applied):
-        """Greifer steht unten: Tischbild gegen das Bild vor dem Griff -> wo steht der Greifer wirklich?
-        Ergebnis als Korrektur für den nächsten Versuch an diesem Werkzeug (nur genutzt, wenn er danebengreift)."""
-        import cv2
-        import vision
-        try:
-            before = self._attempt[0] if self._attempt else None
-            v, grab = self.table_source()
-            if before is None or v.H is None:
-                return
-            after = grab()
-            c = vision.gripper_center(before, after, v.H, target)
-            stamp = time.strftime("%Y%m%d-%H%M%S")
-            os.makedirs(GRASPLOG, exist_ok=True)
-            cv2.imwrite(f"{GRASPLOG}/{stamp}-unten.jpg", after)
-            if c is None:
-                log("Greifer im Bild nicht gefunden, keine Korrektur")
-                return
-            # Seiten- und Längsversatz der Backen gehören zum erwarteten Mittelpunkt.
-            command = pick_mm(*target)
-            want = ((command[0] - PICK_OFFSET[0]) / 1000, (command[1] - PICK_OFFSET[1]) / 1000)
-            err = (want[0] - c[0], want[1] - c[1])
-            log(f"Greifer steht {err[0] * 1000:+.0f} / {err[1] * 1000:+.0f} mm neben dem Greifpunkt")
-            total = (applied[0] + err[0], applied[1] + err[1])
-            if math.hypot(*total) <= CORRECT_MAX:
-                self._corr = (name, total)
-        except Exception as e:
-            log(f"Nachmessen fehlgeschlagen: {e}")
-
-    def _check_detection(self, H, det):
-        import vision
-        return vision.tool_grasp_check(H, det, **self.grasp_settings)
+        self._arm_job(job, 2.5)
+        return True
 
     def grasp_problem(self, name):
-        """Griffprüfung am angelernten Greifpunkt der für den Auftrag gemessenen Kontur."""
+        """Kann der Greifer das Werkzeug so packen, wie es zuletzt erkannt wurde? -> None, "skew" oder "wide"."""
+        import vision
         with self._detect_lock:
-            picked = getattr(self, "_alignment_snapshot", {}).get(name)
-            if picked is not None:
-                return picked.problem
             dets = [d for d in self.table_dets if d["name"] == name]
             if not dets or not self._table or self._table[0].H is None:
                 return None
-            return self._check_detection(self._table[0].H, max(dets, key=lambda d: d["conf"]))
+            d = max(dets, key=lambda d: d["conf"])
+            return vision.grasp_check(self._table[0].H, d["poly"], d["center"], d["angle"])
 
     def pick_ok(self):
-        """Hat das Greifen geklappt? Greifer nicht ganz zu UND das Werkzeug liegt nicht mehr an seiner Stelle
-        (Tischkamera). Ohne echten Arm: ja."""
-        if not self.arm_dev:
-            return True
-        ok = self._grip_ok
-        fb = getattr(self.arm_dev, "last_fb", None) or {}
-        import roarm
-        # Kamera nur, wenn der Greiferwinkel knapp ist (dünnes Werkzeug?) - sonst 1-2 s gespart
-        if ok and fb.get("t") is not None and fb["t"] > roarm.EMPTY_T - PICK_CAM_MARGIN:
-            pos = self.tools().get(self.holding)
-            if pos is not None and math.dist(pos, self._pick_xy) < PICK_CHECK_M:
-                log(f"{self.holding} liegt noch da: daneben gegriffen")
-                ok = False
-        if ok:
-            self._corr = None  # hat geklappt: Korrektur nicht auf andere Griffe übertragen
-            threading.Thread(target=self._learn, args=(self.holding, ok), daemon=True).start()
-        else:
-            self._learn(self.holding, ok)  # sofort: der nächste Versuch soll die Fehlstelle schon meiden
-        return ok
-
-    def _learn(self, name, ok):
-        """Aus dem Griff lernen: Greifstelle als gut/schlecht merken (nächster Versuch meidet Fehlstellen).
-        Dazu Protokoll in grasplog/ (Bild davor/danach + Daten)."""
-        attempt = self._attempt
-        if not attempt or attempt[0] is None:
-            return
-        import json
-        import cv2
-        import table
-        frame, d = attempt
-        contour = d["poly"].astype("int32").reshape(-1, 1, 2)
-        try:
-            finder = self.table_source()[0].tool_finder
-            with self._detect_lock:
-                if ok:  # nur gute Stellen: Fehlgriffe lagen meist an der Position, nicht an der Stelle am Werkzeug
-                    table.save_grasps([(frame, contour, name, d["center"], True)], embed=finder.embed)
-                # ponytail: keine Erkennungs-Vorlagen mehr automatisch - zerlegte Werkzeuge lernten Bruchstücke
-                # als "Zange" an. Vorlagen nur noch über die Anlern-Seite.
-                finder.reload()
-            os.makedirs(GRASPLOG, exist_ok=True)
-            stamp = time.strftime("%Y%m%d-%H%M%S")
-            cv2.imwrite(f"{GRASPLOG}/{stamp}-vorher.jpg", frame)
-            if self.table_frame is not None:
-                cv2.imwrite(f"{GRASPLOG}/{stamp}-nachher.jpg", self.table_frame)
-            fb = getattr(self.arm_dev, "last_fb", None) or {}
-            with open(f"{GRASPLOG}/versuche.jsonl", "a") as f:
-                f.write(json.dumps({"zeit": stamp, "werkzeug": name, "ok": ok, "greifer_ok": self._grip_ok,
-                                    "punkt_px": [round(float(v), 1) for v in d["center"]],
-                                    "winkel": round(float(d["angle"]), 3),
-                                    "gelernt_sim": None if d.get("grasp_sim") is None else round(float(d["grasp_sim"]), 3),
-                                    "arm_m": [round(float(v), 4) for v in self._pick_xy],
-                                    "greifer_t": fb.get("t"), "greifer_last": fb.get("torH")}) + "\n")
-            log(f"Gelernt aus Griff: {name} {'gut' if ok else 'daneben'}")
-        except Exception as e:
-            log(f"Lernen aus Griff fehlgeschlagen: {e}")
+        """Hat das Greifen geklappt? Greifer nicht ganz zu (roarm.holding). Ohne echten Arm: ja."""
+        return True if not self.arm_dev else self._grip_ok
 
     def hand_target(self, *, measured=False):
         """Hingehaltene Hand -> Übergabepunkt (x, y, z) in mm im Arm-System, oder None.
@@ -1053,7 +831,7 @@ class RealRobot:
             motion.stopped.wait(0.15)
 
     def arm_release(self, *, require_recipient=False):
-        import calibration_web as cal
+        import greifen
         if self.arm == "blocked":
             return
         selection = self._follow_mode if require_recipient else None
@@ -1076,15 +854,15 @@ class RealRobot:
             self.holding, self.arm = None, "home"
             self.manual_grip = False
 
-        with cal.LOCK:
+        with greifen.LOCK:
             if not self.arm_dev:
                 self.holding, self.arm = None, "home"
                 self.manual_grip = False
             self._arm_job(release, 1.5)
 
     def _lock_empty_arm(self, *, recover=False):
-        import calibration_web as cal
-        with cal.LOCK:
+        import greifen
+        with greifen.LOCK:
             if self.arm_dev is None:
                 raise ValueError("Kein RoArm angeschlossen.")
             if not callable(getattr(self.arm_dev, "check_stationary", None)):
@@ -1110,10 +888,7 @@ class RealRobot:
         try:
             self.arm_dev.check_stationary()
             try:
-                brain = getattr(self, "vision_brain", None)
-                allow_drive = closed and brain is not None and brain.follow_settings.get("drive_while_gripping")
-                with self._grip_drive_window() if allow_drive else nullcontext():
-                    self.arm_dev.grip(closed, opening=roarm.GRIP_OPEN)
+                self.arm_dev.grip(closed, opening=roarm.GRIP_OPEN)
             except OSError as exc:
                 self._arm_failed(exc)  # Übertragung kann nach dem Stellbefehl abgebrochen sein.
                 raise
@@ -1206,8 +981,8 @@ class RealRobot:
         if not self.arm_dev:
             self._hold(fake_seconds)
             return
-        import calibration_web as cal
-        with cal.LOCK:
+        import greifen
+        with greifen.LOCK:
             self._arm_jobs += 1
 
         def run():
@@ -1219,12 +994,12 @@ class RealRobot:
                         except Exception as e:
                             self._arm_failed(e)  # vor dem nächsten wartenden Auftrag sperren
             finally:
-                with cal.LOCK:
+                with greifen.LOCK:
                     self._arm_jobs -= 1
         try:
             threading.Thread(target=run, daemon=True).start()
         except RuntimeError as exc:
-            with cal.LOCK:
+            with greifen.LOCK:
                 self._arm_jobs -= 1
             self._arm_failed(exc)
 
@@ -1239,16 +1014,13 @@ class RealRobot:
         log(f"Armauftrag abgebrochen: {error}")
 
     def busy(self):
-        return (getattr(self, "_arm_jobs", 0) > 0 or time.monotonic() < self._busy_until or ARMCAL["loose"]
-                or bool(ARMCAL.get("auto") or ARMCAL.get("teach_running") or ARMCAL.get("control_running"))
-                or ARMTEST["running"])
+        return (getattr(self, "_arm_jobs", 0) > 0 or time.monotonic() < self._busy_until
+                or getattr(self, "calibrating", False) or (getattr(self, "arm_dev", None) is not None and self.arm_dev.loose))
 
     def _hold(self, s):
         self._busy_until = time.monotonic() + s
 
     def cancel_arm_activity(self):
-        if ARMCAL.get("auto"):
-            AUTOCAL_STOP.set()
         self._cancel_handover()
 
     def stop(self):
@@ -1308,12 +1080,8 @@ def compose(robot):
 
 
 TABLE_REFRESH = 6.0  # s; so oft läuft die (teure) Werkzeugerkennung für die Live-Anzeige
-TABLE_VIEW_TIMEOUT = 3.0  # s; eine Einzelbild-Anfrage hält die Tischansicht kurz aktiv
 STREAM_WIDTH = 800   # px; Stream-Bilder verkleinert (JPEG-Kodieren in voller Größe kostete viel CPU)
 STREAM_FPS = 7
-LIVE_GRIPPER_INTERVAL = 1 / 6
-LIVE_GRIPPER_MAX_AGE = 0.5
-LIVE_GRIPPER_VIEW_TIMEOUT = 1.0
 
 
 class JpegStream:
@@ -1394,230 +1162,12 @@ def compose_table(robot):
 
 
 TEACH = {}  # eingefrorenes Bild + Erkennungen fürs Anlernen im Browser
-ARMCAL = {"pairs": [], "arm": None, "loose": False, "msg": ""}  # Arm einmessen: [(Pixel, Arm-mm)]
-DRIVE_CAL_LOCK = threading.Lock()  # Basisfahrt und Reservierung für eine Einmessbewegung schließen sich aus.
-
-
-def armcal_image(robot):
-    """Aktuelles Tischbild mit den schon geklickten Kreuzen."""
-    import cv2
-    img = robot.table_raw_frame().copy()
-    for i, ((px, py), _) in enumerate(ARMCAL["pairs"]):
-        cv2.drawMarker(img, (int(px), int(py)), (0, 0, 255), cv2.MARKER_CROSS, 30, 3)
-        cv2.putText(img, str(i + 1), (int(px) + 10, int(py) - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 0, 255), 2)
-    return cv2.imencode(".jpg", img)[1].tobytes()
-
-
-def _show_control_action(robot, face):
-    brain = getattr(robot, "vision_brain", None)
-    if brain is not None:
-        brain.show_reaction(face)
-
-
-def armcal_action(robot, action, query):
-    """Ein Schritt der Einmessung; -> Meldung. Reihenfolge je Kreuz: Arm drauf, übernehmen, im Bild klicken."""
-    import calibration_web as cal
-    import vision
-    arm = robot.arm_dev
-    if arm is None:
-        return "Kein Arm gefunden. USB stecken und Clanki neu starten."
-    if action == "loose":
-        arm.torque(False)
-        if not ARMCAL["loose"]:
-            _show_control_action(robot, "releasing")
-        ARMCAL["loose"] = True
-        position = getattr(arm, "teach_return_xyz", None)
-        message = "Motoren locker. Den Arm von Hand zum gewünschten Punkt führen."
-        if position is not None:
-            message += " Freigabeposition (X / Y / Z): " + " / ".join(f"{n:.1f}" for n in position) + " mm."
-        return message
-    if action == "arm":
-        p = arm.position()
-        if not p:
-            return "Arm antwortet nicht."
-        ARMCAL["arm"] = p
-        return f"Arm bei x {p[0]:.0f}, y {p[1]:.0f}, z {p[2]:.0f} mm übernommen. Jetzt im Bild auf dasselbe Kreuz klicken."
-    if action == "click":
-        if ARMCAL["arm"] is None:
-            return "Erst „Arm-Position übernehmen“, dann ins Bild klicken."
-        ARMCAL["pairs"].append(((float(query["x"]), float(query["y"])), ARMCAL["arm"]))
-        ARMCAL["arm"] = None
-        if len(ARMCAL["pairs"]) < 4:
-            return f"Kreuz {len(ARMCAL['pairs'])} gespeichert. Weiter mit Kreuz {len(ARMCAL['pairs']) + 1}."
-        from table_calibration import corner_order
-        pairs = ARMCAL["pairs"]
-        ordered = [pairs[i] for i in corner_order([a for _, a in pairs])]
-        size = table_image_size(robot)
-        with cal.LOCK:
-            old, rev = cal.read_record(vision.CALIB)
-            draft = calibration_state(old, rev, size)["draft"]
-            draft.update(raw_pixels=[list(p) for p, _ in ordered], arm_mm=[list(a) for _, a in ordered])
-            try:
-                new = cal.build_record(old, draft, size)
-            except ValueError as exc:
-                ARMCAL["pairs"] = []
-                return f"Einmessung prüfen: {exc}"
-            apply_calibration(robot, new)
-        ARMCAL["pairs"] = []
-        if ARMCAL["loose"]:
-            arm.torque(True)
-            ARMCAL["loose"] = False
-            _show_control_action(robot, "holding")
-        return f"Vier Kreuze gespeichert, Tischhöhe {new['z_table_mm']:.0f} mm."
-    if action == "auto":
-        if ARMCAL.get("auto"):
-            return "Läuft schon."
-        if ARMCAL["loose"] or ARMTEST["running"]:
-            return "Zum automatischen Einmessen Motoren festsetzen und Greiftest beenden."
-        AUTOCAL_STOP.clear()
-        ARMCAL["auto"] = True
-        try:
-            threading.Thread(target=autocal, args=(robot,), daemon=True).start()
-        except RuntimeError:
-            ARMCAL["auto"] = False
-            raise
-        return "Automatisch einmessen startet. Arm fährt gleich los, Bereich frei halten."
-    if action == "reset":
-        arm.torque(True)
-        if ARMCAL["loose"]:
-            _show_control_action(robot, "holding")
-        ARMCAL.update(pairs=[], arm=None, loose=False)
-        return "Motoren wieder fest."
-    return ""
-
-
-AUTOCAL_Z = 25.0    # mm über der Tischfläche fährt der Greifer beim automatischen Einmessen
-AUTOCAL_STOP = threading.Event()
-AUTOCAL_REACH = (130.0, 420.0)  # mm: nur Punkte in dieser Entfernung von der Arm-Basis anfahren
-AUTOCAL_SETTLE = 1.0  # s nach dem Öffnen warten (Arm wackelt nach), bevor das zweite Bild kommt
-AUTOCAL_MAX_MM = 8.0  # schlechter im Mittel: nicht speichern, alte Einmessung bleibt
-
-
-def autocal(robot):
-    """Automatisch einmessen: Arm fährt ein 3x3-Raster ab; an jedem Punkt Bild mit Greifer zu und auf - dazwischen
-    bewegt sich nur die Backe, so findet die Kamera den Greifer (Arm, Schatten, Ruhepose stören nicht). Daraus
-    Ausgleichs-Homographie samt festem Versatz Backe -> Greifermitte. Tischhöhe bleibt aus der letzten Einmessung
-    (sieht die Kamera nicht). Speichert nur, wenn genau genug. Läuft im Hintergrund; Fortschritt in ARMCAL["msg"]."""
-    import calibration_web as cal
-    from table_calibration import RadialLens, record_from_auto
-    import numpy as np
-    import vision
-    import roarm
-    a = robot.arm_dev
-    ARMCAL["auto"] = True
-    commanded = False
-
-    def checkpoint(wait_seconds=0):
-        if AUTOCAL_STOP.wait(wait_seconds):
-            raise InterruptedError("Einmessung gestoppt.")
-
-    try:
-        with cal.LOCK:
-            c, revision = cal.read_record(vision.CALIB)
-        z_table = c.get("z_table_mm")
-        if z_table is None:
-            ARMCAL["msg"] = "Für die automatische Messfahrt zuerst Arm-Z an den vier Tischmarken übernehmen und speichern."
-            return
-        if c.get("arm_mm"):  # Raster im Bereich der letzten Einmessung, etwas nach innen
-            xy = np.array([p[:2] for p in c["arm_mm"]])
-            lo, hi = xy.min(0), xy.max(0)
-            lo, hi = lo + 0.15 * (hi - lo), hi - 0.15 * (hi - lo)
-        else:
-            lo, hi = np.array([150.0, -150.0]), np.array([350.0, 150.0])
-        targets = [(x, y) for x in np.linspace(lo[0], hi[0], 3) for y in np.linspace(lo[1], hi[1], 3)
-                   if AUTOCAL_REACH[0] <= math.hypot(x, y) <= AUTOCAL_REACH[1]]
-        grab = robot.table_raw_frame
-        pix, used, image_size = [], [], None
-        with robot._arm_lock:
-            for k, (x, y) in enumerate(targets):
-                checkpoint()
-                ARMCAL["msg"] = f"Automatisch einmessen: Punkt {k + 1} von {len(targets)} …"
-                robot.manual_grip = True
-                commanded = True
-                a.grip(True)
-                if k == 0:
-                    _show_control_action(robot, "curious")
-                # zügig auf sichere Höhe, dann langsam runter (mit Höchsttempo schoss er bis in den Tisch)
-                checkpoint()
-                a.move(x, y, z_table + roarm.ABOVE_TABLE)
-                checkpoint()
-                a.move(x, y, z_table + AUTOCAL_Z, spd=roarm.SPEED_DOWN)
-                checkpoint()
-                # erst knipsen, wenn der Arm wirklich steht (Antwort der Firmware kam teils vor dem Stillstand)
-                p, dt = a.settle((x, y, z_table + AUTOCAL_Z))
-                log(f"Einmessen Punkt {k + 1}: Ziel ({x:.0f}, {y:.0f}), steht bei "
-                    f"{p and tuple(round(v) for v in p)}, gewartet {'-' if dt is None else f'{dt:.1f} s'}")
-                if dt is None:
-                    continue  # nicht zur Ruhe gekommen oder nicht angekommen: Punkt auslassen
-                checkpoint(0.3)  # Kamera: ein frisches Bild nach dem Stillstand
-                closed = grab().copy()
-                if image_size is not None and closed.shape[1::-1] != image_size:
-                    raise ValueError("Bildgröße hat sich während der Einmessung geändert.")
-                image_size = closed.shape[1::-1]
-                checkpoint()
-                a.grip(False)
-                robot.manual_grip = False
-                checkpoint(AUTOCAL_SETTLE)  # Arm wackelt nach dem Öffnen kurz nach
-                a.settle()
-                checkpoint(0.3)
-                jaw = vision.jaw_pixel(closed, grab().copy())
-                if jaw:
-                    pix.append(jaw)
-                    used.append([x, y, z_table])
-            checkpoint()
-            a.rest()
-        checkpoint()
-        if len(pix) < 6:
-            ARMCAL["msg"] = f"Greifer nur an {len(pix)} von {len(targets)} Punkten im Bild gefunden. Sieht die Kamera den Tisch?"
-            return
-        lens = RadialLens(image_size, c.get("table_camera", {}).get("curvature", 0.0))
-        H, err, (off_a, off_b) = vision.fit_table_jaw(lens.corrected(pix), [u[:2] for u in used])
-        good = sorted(err)[:max(3, len(err) - 2)]
-        if H is None or np.mean(good) > AUTOCAL_MAX_MM:
-            ARMCAL["msg"] = (f"Nicht genau genug (im Mittel {np.mean(good):.0f} mm), alte Einmessung bleibt. "
-                             "Kamera fest? Nochmal versuchen oder von Hand einmessen.")
-            return
-        # Ablagezone: keine feste - die Erkennung sucht die helle Platte selbst (table.find_zone). Aus dem Raster
-        # wurde sie zu klein bzw. lief über falsch erkannte Punkte auf den Boden
-        with cal.LOCK:
-            checkpoint()
-            if cal.read_record(vision.CALIB)[1] != revision:
-                raise ValueError("Einmessung wurde inzwischen geändert. Bitte neu starten.")
-            # H gehört zur Auflösung des entzerrten Bildes, die Backe lag über der Platte.
-            new = record_from_auto(c, H, used, image_size, observation_height_m=AUTOCAL_Z / 1000)
-            apply_calibration(robot, new)
-        ARMCAL["msg"] = (f"Fertig: {len(pix)} Punkte, Abweichung im Mittel {np.mean(good):.1f} mm "
-                         f"(höchstens {max(err):.0f} mm, Ausreißer zählen nicht). Backe sitzt {off_a} mm vor und "
-                         f"{off_b} mm links der Greifermitte. Gespeichert in calib.json.")
-    except InterruptedError:
-        if not AUTOCAL_STOP.is_set():
-            ARMCAL["msg"] = "Die Verbindung zum Arm wurde beim Einmessen unterbrochen."
-        else:
-            ARMCAL["msg"] = "Automatische Einmessung gestoppt. Das bisherige Profil ist weiter aktiv."
-            if commanded:
-                # Die Firmware kann einen bereits übertragenen Schritt noch zu Ende fahren.
-                with robot._arm_lock:
-                    try:
-                        _, settled = a.settle()
-                        if settled is None:
-                            raise RuntimeError("Stillstand nach Stopp unbestätigt.")
-                    except (OSError, ValueError, RuntimeError) as exc:
-                        robot._arm_failed(exc)
-                        ARMCAL["msg"] += " Armstellung vor der nächsten Bewegung prüfen."
-    except Exception as e:
-        ARMCAL["msg"] = f"Automatisch einmessen fehlgeschlagen: {e}"
-    finally:
-        ARMCAL["auto"] = False
-
-
-ARMTEST = {"msg": "", "running": False}
-
+DRIVE_CAL_LOCK = threading.Lock()  # Basisfahrt und Armbewegung der Seite Greifen schließen sich aus
 WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 MISSION_STATUS = {
     "FIND_PERSON": "Sucht eine Person",
     "DRIVE": "Fahrt zum Ziel",
     "FOLLOW": "Folgemodus aktiv",
-    "ALIGN": "Prüft die Werkzeugausrichtung",
     "FIST_WAIT": "Wartet auf eine Hand",
     "FISTBUMP": "Bietet Fistbump an",
     "PICK": "Holt ein Werkzeug",
@@ -1635,54 +1185,17 @@ IDLE_STATUS = {
 
 def arm_recovery_status(robot):
     if robot.arm == "unparked":
-        detail = getattr(robot, "arm_park_notice", None) or "Der Arm steht außerhalb der Parkposition."
-        return f"{detail} Arbeitsraum vor Ort prüfen. Erneut parken erst beim nächsten Start."
-    if robot.arm == "blocked":
-        detail = getattr(robot, "arm_block_reason", None) or "Der letzte Armauftrag konnte nicht bestätigt werden."
-        return f"{detail} Arm und Greifer vor Ort prüfen. Eine mögliche Last abstützen, dann „Loslassen“ wählen."
-    return ""
-
-
-def operator_controls(robot, brain, commands_available):
-    """Zeigt die nächste explizite Backen- und Motoraktion, ohne einen Aktor abzufragen."""
-    state, arm = brain.state, robot.arm
-    loose = ARMCAL["loose"]
-    release = (getattr(robot, "manual_grip", False) or robot.holding is not None
-               or arm in ("blocked", "holding", "handover", "fistbump")
-               or state in ("HANDOVER", "WAIT_RECIPIENT", "RELEASE", "FIST_WAIT", "FISTBUMP"))
-    has_device = getattr(robot, "arm_dev", None) is not None
-    torque_reason = (calibration_blocks(robot)["reset" if loose else "loose"] or "") if has_device else "Kein Arm verbunden."
-    grip_reason = ""
-    if not commands_available:
-        grip_reason = "Ablaufsteuerung nicht verbunden."
-    elif hasattr(robot, "arm_dev") and not has_device:
-        grip_reason = "Kein Arm verbunden."
-    elif loose:
-        grip_reason = "Zum Greifen oder Loslassen die Motoren festsetzen."
-    elif state == "WAIT_RECIPIENT":
-        grip_reason = "Die Übergabe wartet auf dieselbe Person."
-    elif brain.grip_pending or state == "RELEASE" or (state == "HANDOVER" and getattr(brain, "release_wanted", False)):
-        grip_reason = "Greiferbefehl wird ausgeführt."
-    elif state not in ("IDLE", "HANDOVER", "FIST_WAIT", "FISTBUMP"):
-        grip_reason = "Für die manuelle Bedienung den laufenden Auftrag stoppen."
-    elif robot.v or robot.w:
-        grip_reason = "Zuerst die Fahrbasis anhalten."
-    elif state == "IDLE" and robot.busy():
-        grip_reason = "Armbewegung läuft noch."
-    return {"grip_action": "release" if release else "grip", "grip_label": "Loslassen" if release else "Greifen",
-            "grip_available": not grip_reason, "grip_reason": grip_reason, "motors_loose": loose,
-            "torque_available": not torque_reason, "torque_reason": torque_reason,
-            "reason": grip_reason or torque_reason, "status": arm_recovery_status(robot) or brain.operator_status}
+        return "Der Arm steht außerhalb der Parkposition. Arbeitsraum vor Ort prüfen."
+    detail = getattr(robot, "arm_block_reason", None) or "Der letzte Armauftrag konnte nicht bestätigt werden."
+    return f"{detail} Arm und Greifer vor Ort prüfen, Last abstützen, dann „Greifer auf“."
 
 
 def status_text(robot, brain):
     """Aktivität für die Kopfzeile aus vorhandenen Zuständen, ohne Geräteabfragen."""
-    if ARMCAL.get("auto"):
-        return "Arm wird eingemessen"
-    if ARMCAL["loose"]:
-        return "Arm entriegelt"
-    if ARMTEST["running"]:
-        return "Greiftest läuft"
+    if getattr(robot, "arm_dev", None) is not None and robot.arm_dev.loose:
+        return "Armmotoren gelöst"
+    if getattr(robot, "calibrating", False):
+        return "Greifen: Arm bewegt sich"
     if brain is not None and (status := MISSION_STATUS.get(brain.state)):
         return status
     if getattr(robot, "base", None) and robot.base.moving:
@@ -1691,646 +1204,96 @@ def status_text(robot, brain):
         return "Arm in Übergabe"
     if robot.busy():
         return "Bewegungsablauf läuft"
-    if robot.arm == "unparked":
-        return "Arm nicht geparkt"
-    if robot.arm == "blocked":
-        return "Arm gesperrt"
+    if robot.arm in ("blocked", "unparked"):
+        return arm_recovery_status(robot)
     if brain is not None:
         return IDLE_STATUS.get(brain.face, "Bereit")
     return "Diagnose aktiv"
 
 
-def pi_temperature():
-    """CPU-Temperatur als Grad Celsius oder None, falls kein Messwert verfügbar ist."""
-    try:
-        with open("/sys/class/thermal/thermal_zone0/temp", encoding="ascii") as sensor:
-            return round(int(sensor.read()) / 1000, 1)
-    except (OSError, ValueError):
-        return None
-
-
-def drive_temperatures(robot):
-    drive_base = getattr(robot, "base", None)
-    if drive_base is None:
-        return {"state": "disconnected", "celsius": [None, None]}
-    return drive_base.servo_temperatures()
-
-
-WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 CSS = """
-nav{position:sticky;top:0;z-index:5;background-color:var(--pico-background-color);padding-inline:1rem;
-    border-bottom:1px solid var(--pico-muted-border-color);flex-wrap:wrap}
-.clanki-brand{display:flex;align-items:center;flex-wrap:wrap;gap:.45rem}
-.clanki-status{display:inline-flex;align-items:center;gap:.3rem;color:var(--pico-muted-color);
-    font-size:.8rem;line-height:1.2}
-.clanki-status::before{content:"";flex:none;width:.45rem;height:.45rem;border-radius:50%;background:#c0a463}
-.clanki-status[data-connection=live]::before{background:#65bd9d}
-.clanki-status[data-connection=offline]{color:#ffb5ab}
-.clanki-status[data-connection=offline]::before{background:#ff8c80}
-.clanki-header-controls{display:flex;align-items:center;flex-wrap:wrap;gap:.35rem}
-.clanki-header-controls button{margin:0;white-space:nowrap}
-.clanki-header-button{padding:.25rem .55rem;font-size:.79rem}
-.clanki-header-note{color:var(--pico-muted-color);font-size:.77rem;line-height:1.35;max-inline-size:min(19rem,100%)}
-.clanki-header-note:empty{display:none}
-.pi-temperature{display:inline-flex;align-items:center;padding:.15rem .4rem;border:1px solid
-    var(--pico-muted-border-color);border-radius:.35rem;color:var(--pico-color);font-size:.77rem;
-    line-height:1.2;font-variant-numeric:tabular-nums;white-space:nowrap;cursor:help}
-.pi-temperature-info{display:none;position:absolute;inset-block-start:100%;inset-inline-start:.5rem;
-    max-inline-size:calc(100vw - 1rem);padding:.5rem .65rem;border:1px solid var(--pico-muted-border-color);
-    border-radius:.35rem;background:var(--pico-background-color);color:var(--pico-color);
-    font-size:.8rem;line-height:1.45;box-shadow:0 .25rem .75rem #0005}
-.pi-temperature:is(:hover,:focus) > .pi-temperature-info{display:block;white-space:normal}
-.drive-temperature-item{max-inline-size:100%}
-.drive-temperatures{display:flex;align-items:baseline;flex-wrap:wrap;gap:.12rem .45rem;border:1px solid
-    var(--pico-muted-border-color);border-radius:.35rem;padding:.15rem .4rem;font-size:.77rem;line-height:1.35}
-.drive-temperatures dl{display:flex;flex-wrap:wrap;gap:.1rem .55rem;margin:0}
-.drive-temperatures dl>div{display:inline-flex;align-items:baseline;gap:.18rem;white-space:nowrap}
-.drive-temperatures dt,.drive-temperatures dd{margin:0}
-.drive-temperatures dt{color:var(--pico-muted-color)}
-.drive-temperatures dd{font-variant-numeric:tabular-nums}
-.drive-temperatures [hidden]{display:none}
-nav ul{flex-wrap:wrap}
-nav a{white-space:nowrap}
-.grasp-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.35rem}
-.grasp-actions>button{margin:0;padding-inline:.35rem;min-inline-size:0;font-size:.86rem}
-.stop{background:#c62828;border-color:#c62828;color:#fff;font-weight:700;padding:.35rem 1.1rem;margin:0}
-nav strong{font-size:1.2rem}
-main{padding-block:1rem}
 .cams{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:1rem}
-.cams article{margin:0;padding:0;overflow:hidden}
-.cams header{display:flex;justify-content:space-between;align-items:center;margin:0;padding:.5rem 1rem}
-.cams img{display:block;width:100%;background:#000}
-.pad{padding:1rem!important}
-.actions{display:flex;flex-wrap:wrap;gap:.75rem;margin-block:1rem;align-items:center}
-.actions [role=button],.actions button{margin:0}
-.msg{padding:.75rem 1rem;border-radius:var(--pico-border-radius);background:var(--pico-card-sectioning-background-color)}
-.warn{background:#5a1d1d;color:#ffd7d7}
-img.shot{width:100%;border-radius:var(--pico-border-radius)}
-.pixel{image-rendering:pixelated}
+.cams img{width:100%;height:auto;display:block;background:#111}
+.actions{display:flex;flex-wrap:wrap;gap:.5rem;margin:.5rem 0}
+.actions button,.actions [role=button]{margin:0;width:auto}
+nav .stop{background:#c62828;border-color:#c62828;color:#fff;font-weight:700;margin:0}
+#status{color:var(--pico-muted-color)}
+.msg{padding:.5rem .75rem;border-radius:.4rem;background:var(--pico-card-sectioning-background-color)}
+.msg.warn{background:#5a2a00}
 .hint{color:var(--pico-muted-color)}
 """
 
 
-STATUS_SCRIPT = """<script>
-(() => {
-    const status = document.getElementById("clanki-status");
-    const temperature = document.getElementById("pi-temperature");
-    const temperatureDetail = document.getElementById("pi-temperature-detail");
-    const driveReadings = document.querySelectorAll("[data-drive-temperature]");
-    const driveMessage = document.getElementById("drive-temperature-message");
-    const torque = document.getElementById("header-arm-torque");
-    const armMessage = document.getElementById("header-arm-state");
-    const armResult = document.getElementById("header-arm-result");
-    const reset = document.getElementById("header-reset");
-    const resetResult = document.getElementById("header-reset-result");
-    const decimal = new Intl.NumberFormat("de-DE", {maximumFractionDigits: 1});
-    let online = false;
-    let instance = null;
-    let armState = null;
-    let armRequest = null;
-    let torquePending = false;
-    let restart = null;
-
-    function show(connection, text) {
-        status.dataset.connection = connection;
-        if (status.textContent !== text) status.textContent = text;
-    }
-
-    function showTemperature(celsius) {
-        const available = Number.isFinite(celsius);
-        temperature.textContent = available ? `${Math.round(celsius)} °C` : "— °C";
-        temperatureDetail.textContent = available ? `Aktuell ${decimal.format(celsius)} °C` : "Keine aktuelle Messung";
-    }
-
-    function showDriveTemperatures(sample) {
-        const values = Array.isArray(sample?.celsius) ? sample.celsius : [];
-        driveReadings.forEach((element, index) => {
-            const value = values[index];
-            element.textContent = Number.isFinite(value) ? `${decimal.format(value)} °C` : "— °C";
-        });
-        driveMessage.hidden = values.some(Number.isFinite);
-        driveMessage.textContent = sample?.state === "disconnected" ? "Fahrbasis nicht verbunden" : "Keine aktuelle Messung";
-    }
-
-    function updateButtons() {
-        const available = online && !torquePending && !restart;
-        reset.disabled = !available;
-        torque.disabled = !available || armState?.torque_available !== true;
-        torque.textContent = armState ? (armState.motors_loose ? "Motoren festsetzen" : "Motoren lösen") : "Armmotoren";
-        torque.title = armState?.torque_reason || (armState?.motors_loose === false ? "Arm vor dem Lösen festhalten." : "");
-    }
-
-    function clearArm(message) {
-        armRequest = null;
-        armState = null;
-        armMessage.textContent = message;
-        updateButtons();
-    }
-
-    async function refreshArm() {
-        if (!online || torquePending || restart || armRequest) return;
-        const request = fetch("/operator-controls", {cache: "no-store", signal: AbortSignal.timeout(2500)});
-        armRequest = request;
-        try {
-            const response = await request;
-            if (!response.ok) throw new Error();
-            const state = await response.json();
-            if (request !== armRequest) return;
-            if (typeof state.motors_loose !== "boolean" || typeof state.torque_available !== "boolean") throw new Error();
-            armState = state;
-            armMessage.textContent = state.torque_reason || (state.motors_loose ? "Gelöst" : "Festgesetzt");
-        } catch {
-            if (request !== armRequest) return;
-            armState = null;
-            armMessage.textContent = "Armstatus momentan nicht erreichbar.";
-        } finally {
-            if (request === armRequest) {
-                armRequest = null;
-                updateButtons();
-            }
-        }
-    }
-
-    torque.addEventListener("click", async () => {
-        if (torque.disabled || !armState) return;
-        const action = armState.motors_loose ? "reset" : "loose";
-        if (action === "loose" && !window.confirm("Armmotoren lösen? Den Arm zuerst festhalten.")) return;
-        torquePending = true;
-        armRequest = null;
-        armResult.textContent = "Befehl wird gesendet …";
-        updateButtons();
-        try {
-            const response = await fetch("/armcal/control", {
-                method: "POST",
-                headers: {"Content-Type": "application/json"},
-                body: JSON.stringify({action}),
-                signal: AbortSignal.timeout(15000),
-            });
-            const data = await response.json();
-            if (!response.ok) throw new Error(data.error || "Serverfehler " + response.status);
-            armResult.textContent = data.message || "Armbefehl bestätigt.";
-        } catch (error) {
-            armResult.textContent = "Armbefehl nicht bestätigt. " + error.message;
-        } finally {
-            torquePending = false;
-            clearArm(online ? "Armstatus wird geladen …" : "Armstatus nicht erreichbar.");
-            void refreshArm();
-        }
-    });
-
-    function updateRestart() {
-        if (!restart || !restart.waiting) return;
-        if (!online) restart.sawOffline = true;
-        const returned = restart.instance && instance ? instance !== restart.instance : restart.sawOffline;
-        if (online && returned) {
-            resetResult.textContent = "Clanki ist nach dem Neustart wieder erreichbar.";
-            restart = null;
-        } else if (Date.now() >= restart.deadline) {
-            resetResult.textContent = "Neustart konnte nicht bestätigt werden. Der Verbindungsstatus steht oben.";
-            restart = null;
-        }
-        updateButtons();
-    }
-
-    reset.addEventListener("click", async () => {
-        if (reset.disabled || !window.confirm("Clanki neu starten? Beim Start kann der Arm in seine Ruheposition fahren.")) return;
-        restart = {instance, waiting: false, sawOffline: false, deadline: Date.now() + 90000};
-        resetResult.textContent = "Neustart wird angefordert …";
-        clearArm("Armstatus wird geladen …");
-        try {
-            const response = await fetch("/restart", {
-                method: "POST",
-                headers: {"Content-Type": "application/json"},
-                body: JSON.stringify({confirm: true}),
-                signal: AbortSignal.timeout(8000),
-            });
-            const data = await response.json();
-            if (!response.ok || data.ok !== true) {
-                resetResult.textContent = data.error || "Neustart abgelehnt (HTTP " + response.status + ").";
-                restart = null;
-                return;
-            }
-            resetResult.textContent = data.message || "Neustart angefordert. Warte auf Clanki …";
-            restart.waiting = true;
-        } catch {
-            resetResult.textContent = "Neustartantwort fehlt. Warte auf Clankis Status …";
-            restart.waiting = true;
-        } finally {
-            updateRestart();
-            updateButtons();
-            if (!restart) void refreshArm();
-        }
-    });
-
-    async function refresh() {
-        try {
-            const response = await fetch("/status", {
-                cache: "no-store",
-                signal: AbortSignal.timeout(2500),
-            });
-            if (!response.ok) throw new Error("Status nicht erreichbar");
-            const {text, cpu_celsius, drive_temperatures, instance: currentInstance} = await response.json();
-            if (typeof text !== "string" || !text) throw new Error("Status fehlt");
-            online = true;
-            instance = typeof currentInstance === "string" && currentInstance ? currentInstance : null;
-            show("live", text);
-            showTemperature(cpu_celsius);
-            showDriveTemperatures(drive_temperatures);
-        } catch {
-            online = false;
-            if (restart) restart.sawOffline = true;
-            show("offline", "Verbindung verloren");
-            showTemperature(null);
-            showDriveTemperatures(null);
-            clearArm("Armstatus nicht erreichbar.");
-        } finally {
-            updateRestart();
-            updateButtons();
-            void refreshArm();
-            setTimeout(refresh, 1000);
-        }
-    }
-
-    refresh();
-})();
-</script>"""
-
-
 def html(title, body, here=""):
-    """Seitenrahmen für alle Browser-Seiten: Pico.css (liegt in web/, geht ohne Internet) + Navigation."""
-    links = [("/", "Stream"), ("/drive", "Steuern"), ("/teach", "Anlernen"),
-             ("/armcal", "Einmessen & Feinjustierung"), ("/system", "Taskmanager")]
+    """Seitenrahmen: Pico.css (liegt in web/, geht ohne Internet), Navigation, Status und Stopp."""
+    links = [("/", "Stream"), ("/drive", "Steuern"), ("/teach", "Anlernen"), ("/greifen", "Greifen")]
     nav = "".join(f'<li><a href="{u}"{" aria-current=page" if u == here else ""}>{t}</a></li>' for u, t in links)
     return f"""<!doctype html><html lang=de data-theme=dark><meta charset=utf-8>
 <meta name=viewport content="width=device-width,initial-scale=1"><title>{title} · Clanki</title>
-<link rel=stylesheet href="/pico.css?v=3"><style>{CSS}{VOLUME_CSS}</style>
-<nav class=container-fluid aria-label="Clanki-Navigation">
-<ul><li class=clanki-brand><strong>Clanki</strong>
-<span id=clanki-status class=clanki-status role=status aria-atomic=true data-connection=pending>Verbinde …</span>
-</li><li class=clanki-header-controls>
-<button id="header-arm-torque" type="button" class="secondary outline clanki-header-button"
- aria-describedby="header-arm-state" disabled>Armmotoren</button>
-<span id="header-arm-state" class=clanki-header-note role=status>Armstatus wird geladen …</span>
-<span id="header-arm-result" class=clanki-header-note role=status></span>
-</li><li><span class=pi-temperature tabindex=0 aria-describedby=pi-temperature-info>
-<span id=pi-temperature>— °C</span>
-<span id=pi-temperature-info class=pi-temperature-info role=tooltip>
-<strong>Raspberry Pi · CPU-Temperatur</strong><br>
-<span id=pi-temperature-detail>Keine aktuelle Messung</span><br>
-Drosselung ab 80 °C · Standardlimit 85 °C
-</span></span></li><li class=drive-temperature-item><div class=drive-temperatures role=group aria-label="Temperaturen der Fahrservos">
-<span>Fahrservos</span><dl>
-<div><dt title="Servo {LEFT}">Links</dt><dd data-drive-temperature>— °C</dd></div>
-<div><dt title="Servo {RIGHT}">Rechts</dt><dd data-drive-temperature>— °C</dd></div>
-</dl><span id=drive-temperature-message hidden></span></div></li>
-<li>{VOLUME_CONTROL}</li></ul><ul>{nav}
-<li class=clanki-header-controls><button class=stop onclick="fetch('/stop',{{method:'POST'}}).then(r=>r.text()).then(t=>this.textContent=t)"
->Stopp</button><button id="header-reset" type="button" class="secondary outline clanki-header-button"
- aria-describedby="header-reset-result" disabled>Reset</button>
-<span id="header-reset-result" class=clanki-header-note role=status></span></li></ul></nav>
-<main class=container-fluid>{body}</main>{STATUS_SCRIPT}{VOLUME_SCRIPT}{LIVE_FRAME_SCRIPT}"""
+<link rel=stylesheet href="/pico.css"><style>{CSS}</style>
+<nav class=container-fluid><ul><li><strong>Clanki</strong></li><li><span id=status role=status>…</span></li></ul>
+<ul>{nav}<li><button class=stop onclick="fetch('/stop',{{method:'POST'}})">Stopp</button></li></ul></nav>
+<main class=container-fluid>{body}</main>
+<script>
+setInterval(() => fetch("/status").then(r => r.json()).then(s => status.textContent = s.text)
+  .catch(() => status.textContent = "keine Verbindung"), 1000);
+</script>"""
 
 
 def note(text, warn=False):
     return f'<p class="msg{" warn" if warn else ""}">{text}</p>' if text else ""
 
 
-def _grab_table():
-    import roarm
-    return roarm.GRAB_TABLE
+PAGE = html("Stream", """<div class=cams>
+<article><header><strong>Vorn</strong></header><img src="/front" alt="Vorderkamera"></article>
+<article><header><strong>Tisch</strong></header><img src="/table" alt="Tischkamera"></article></div>
+<div class=actions><a role=button class="secondary outline" href="/wake">Clanki wecken</a>
+<a role=button class="secondary outline" href="/calibrate">Vorderkamera kalibrieren</a>
+<a role=button class="secondary outline" href="/map/reset">Karte neu</a></div>""")
 
 
-
-
-def armtest_run(robot, name):
-    from brain import VISION_OFF_MESSAGE
-    if robot.vision_mode == "off":
-        return VISION_OFF_MESSAGE
-    if robot.arm_dev is None:
-        return "Kein Arm gefunden."
-    if ARMTEST["running"]:
-        return "Läuft schon."
-    with robot._detect_lock:
-        observation = robot._observe_table()
-        if observation is None or observation[0].H is None:
-            return "Für den Greiftest die Tischkamera einmessen und ein aktuelles Bild aufnehmen."
-        v, _, dets = observation
-        candidates = [d for d in dets if d["name"] == name]
-        if not candidates:
-            return f"{name} gerade nicht erkannt."
-        det = max(candidates, key=lambda d: d["conf"])
-        pos = v.tools([det]).get(name)
-        problem = robot._check_detection(v.H, det)
-    if pos is None or problem == "unmeasured":
-        return f"{name}: Greifpunkt nicht sicher messbar."
-    if problem:
-        return f"{name}: " + ("zu breit für die eingestellte Öffnung." if problem == "wide"
-                               else "außerhalb der eingestellten Schräglage.")
-    x, y = pick_mm(*pos)
-
-    with robot._vision_lock:
-        if robot.vision_mode == "off":
-            return VISION_OFF_MESSAGE
-        if ARMTEST["running"]:
-            return "Läuft schon."
-        ARMTEST["running"] = True
-
-    def run():
-        try:
-            with robot._arm_lock:
-                a = robot.arm_dev
-                ok = a.pick(x, y)
-                _show_control_action(robot, "picking")
-                time.sleep(1.0)
-                a.place(x, y)
-                _show_control_action(robot, "releasing")
-                a.rest()
-            held = "Greifer hielt es" if ok else "Greifer war leer (ganz zu), also daneben gegriffen"
-            ARMTEST["msg"] = f"Fertig: {name} bei x {x:.0f}, y {y:.0f} mm gegriffen und abgelegt. {held}."
-        except Exception as e:
-            ARMTEST["msg"] = f"Arm-Fehler: {e}"
-            robot._arm_failed(e)
-        finally:
-            ARMTEST["running"] = False
-    try:
-        threading.Thread(target=run, daemon=True).start()
-    except RuntimeError:
-        ARMTEST["running"] = False
-        raise
-    return f"Greife {name} bei x {x:.0f}, y {y:.0f} mm …"
-
-
-def armcal_page():
-    manual = """<p>Zum Führen den Arm festhalten und die Motoren lösen. Je Ecke die Spitze auf die Marke setzen und die Armposition übernehmen. Danach die Motoren wieder festsetzen.</p>
-<div class=actions><button type=button data-cal-action=loose>Motoren lösen</button>
-<button type=button data-cal-action=reset>Motoren festsetzen</button>
-<button type=button data-cal-action=auto>Automatisch einmessen</button></div>
-<small>Beim automatischen Einmessen fährt der Arm neun Messpunkte an. Dafür den Bereich freihalten.</small>
-<p role=status id=cal-arm-status></p>"""
-    grip = """<p>Beim Test greift der Arm mit den gespeicherten Werten,
-hebt das Werkzeug an und legt es wieder ab. Neben dem Arm bleiben.</p>
-<button type=button data-cal-action=tools>Werkzeuge erkennen</button>
-<div class=actions id=cal-grip-tools></div><p role=status id=cal-grip-status></p>"""
-    with open(os.path.join(WEB, "calibration.html"), encoding="utf-8") as f:
-        body = f.read().replace("{{MANUAL}}", manual).replace("{{GREIFTEST}}", grip)
-    return html("Einmessen & Feinjustierung", body, here="/armcal")
-
-
-def table_image_size(robot):
-    frame = robot.table_raw_frame()
-    if frame is None:
-        raise RuntimeError("Die Tischkamera liefert noch kein Bild.")
-    return list(frame.shape[1::-1])
-
-
-def calibration_image_size(robot, record):
-    import cv2
-    try:
-        return table_image_size(robot)
-    except (RuntimeError, OSError, ImportError, IndexError, SystemExit, cv2.error):
-        size = record.get("table_camera", {}).get("image_size")
-        if not size:
-            raise RuntimeError("Tischkamera nicht erreichbar. Zum ersten Einmessen ein Kamerabild laden.")
-        return size
-
-
-def calibration_state(record, revision, size):
-    from calibration_web import state
-    mechanics = {"pick_offset_mm": list(PICK_OFFSET), "grip_side_mm": GRIP_SIDE[0], "grab_table_mm": _grab_table()}
-    return state(record, revision, size, mechanics)
-
-
-def apply_calibration(robot, record):
-    import vision
-    from calibration_web import grasp_settings, write_record
-    with robot._detect_lock, robot._table_lock:
-        write_record(vision.CALIB, record)
-        if robot._table is not None:
-            robot._table[0].reload_calib()
-        if (table_view := getattr(robot, "_table_view", None)) is not None:
-            table_view.reload_calib()
-        load_table_height()
-        robot.grasp_settings = grasp_settings(record)
-        robot.table_dets, robot.table_frame = [], None
-        robot._tools_cache = robot._corr = robot._attempt = None
-        robot._alignment_snapshot = {}
-
-
-def calibration_status(robot):
-    import calibration_web as cal
-    with cal.LOCK:
-        message = " ".join(filter(None, (ARMCAL["msg"], arm_recovery_status(robot))))
-        return {"message": message, "loose": ARMCAL["loose"], "auto": bool(ARMCAL.get("auto")),
-                "grip_running": ARMTEST["running"], "grip_message": ARMTEST["msg"],
-                "teach_running": bool(ARMCAL.get("teach_running")),
-                "arm_available": robot.arm_dev is not None,
-                "blocked": calibration_blocks(robot),
-                "tools": sorted({d["name"] for d in robot.table_dets if d["name"] in TOOLS})}
-
-
-def calibration_blocks(robot):
-    """Je Bedienhandlung der konkrete Sperrgrund, auch für die Statusanzeige."""
-    import calibration_web as cal
-    with cal.LOCK:
-        brain = getattr(robot, "vision_brain", None)
-        state = getattr(brain, "state", "IDLE")
-        moving = None
-        if ARMCAL.get("auto"):
-            moving = "Die automatische Einmessung läuft."
-        elif ARMCAL.get("teach_running"):
-            moving = "Der Arm fährt einen eingelernten Punkt an."
-        elif ARMTEST["running"]:
-            moving = "Der Greiftest läuft."
-        elif robot.arm == "fistbump":
-            moving = "Das Fistbump-Angebot läuft. Mit Stopp beenden."
-        elif getattr(robot, "_arm_jobs", 0) or time.monotonic() < robot._busy_until:
-            moving = "Eine Armbewegung läuft noch. Ihr Ende abwarten."
-        elif ARMCAL.get("control_running") or robot._arm_lock.locked():
-            moving = "Ein Arm- oder Greiferbefehl wird gerade ausgeführt."
-        missing = "Kein RoArm angeschlossen." if robot.arm_dev is None else None
-        physical = moving or missing
-        if not physical:
-            if getattr(robot, "v", 0) or getattr(robot, "w", 0):
-                physical = "Die Fahrbasis bewegt sich. Zuerst stoppen."
-            elif getattr(brain, "grip_pending", False):
-                physical = "Ein manueller Greiferbefehl steht aus."
-            elif state != "IDLE":
-                physical = f"Der Auftrag {state} läuft. Zuerst den Auftrag stoppen."
-            elif robot.arm == "blocked":
-                physical = arm_recovery_status(robot)
-            elif robot.holding is not None:
-                physical = f"Der Greifer hält {robot.holding}. Vor Armbewegungen die Übergabe abschließen."
-            elif getattr(robot, "manual_grip", False):
-                physical = "Manueller Griff geschlossen. Vor Armbewegungen die Last sichern und den Greifer öffnen."
-            elif robot.arm not in ("home", "unparked"):
-                physical = "Der Arm ist noch im Übergabe- oder Greifablauf."
-        loose = "Motoren sind zur Handführung gelöst." if ARMCAL["loose"] else None
-        park = arm_recovery_status(robot) if robot.arm == "unparked" else None
-        vision_off = "Die Bilderkennung ist ausgeschaltet." if getattr(robot, "vision_mode", None) == "off" else None
-        measuring = "Der Werkzeugauftrag verwendet noch die Einmessung." if state in ("ALIGN", "PICK", "WAIT_RECIPIENT") else None
-        return {"save": moving or measuring, "position": moving or missing, "tools": vision_off,
-                "loose": physical or loose, "reset": physical or (None if loose else "Keine Handführung aktiv."),
-                "move_point": physical or loose, "auto": physical or loose or park,
-                "grip": physical or loose or park or vision_off}
-
-
-@contextmanager
-def calibration_access(robot, action):
-    """Reserviert Profilwechsel und explizite Bedienhandlungen gegen einen parallel startenden Arm-/Fahrbefehl."""
-    import calibration_web as cal
-    physical = action in ("loose", "reset", "auto", "grip", "move_point")
-    with cal.LOCK:
-        with DRIVE_CAL_LOCK:
-            if physical and getattr(getattr(robot, "vision_brain", None), "_restarting", False):
-                raise cal.CalibrationConflict("Clanki startet neu.")
-            reason = calibration_blocks(robot)[action]
-            if reason:
-                raise cal.CalibrationConflict(reason)
-            if physical:
-                ARMCAL["control_running"] = True
-        try:
-            # Der Handfolger belegt denselben Lock wie eine Fahrt, Positionsabfragen halten cal.LOCK.
-            if action in ("save", "position"):
-                if not robot._arm_lock.acquire(blocking=False):
-                    raise cal.CalibrationConflict("Der Arm führt gerade eine Bewegung aus.")
-                try:
-                    yield
-                finally:
-                    robot._arm_lock.release()
-            else:
-                yield
-        finally:
-            if physical:
-                ARMCAL["control_running"] = False
-
-
-def workspace_api(robot, payload):
-    import calibration_web as cal
-    import vision
-    from arm_workspace import Workspace
-    with cal.LOCK:
-        record, _ = cal.read_record(vision.CALIB)
-        current = cal.workspace_state(record)
-        if payload is None:
-            return current
-        if payload.get("revision") != current["revision"]:
-            raise cal.CalibrationConflict("Sperrbereiche wurden inzwischen geändert. Bitte neu laden.")
-        if any(not isinstance(payload.get(key), dict) for key in cal.WORKSPACE_FIELDS):
-            raise ValueError("Sperrbereiche und Greifereinstellungen fehlen.")
-        for key in cal.WORKSPACE_FIELDS:
-            if not current[key].keys() <= payload[key].keys():
-                raise ValueError("Unvollständige Einstellungen für den Arbeitsraum.")
-        updated = {**record, **{key: payload[key] for key in cal.WORKSPACE_FIELDS}}
-        geometry = Workspace.from_record(updated)
-        limits = cal.grasp_settings(updated)
-        updated.update(arm_workspace=geometry.as_dict(), grasp_settings=limits)
-        with calibration_access(robot, "save"):
-            cal.write_record(vision.CALIB, updated)
-            if robot.arm_dev is not None:
-                robot.arm_dev.set_workspace(geometry)
-            with robot._detect_lock:
-                robot.grasp_settings = limits
-                robot._alignment_snapshot = {}
-                robot._tools_cache = robot._corr = robot._attempt = None
-        return cal.workspace_state(updated)
-
-
-def move_teach_point(robot, point):
-    import calibration_web as cal
-    from arm_workspace import Workspace
-    import roarm
-    import vision
-    if robot.arm_dev is None or ARMCAL["loose"]:
-        raise cal.CalibrationConflict("Zum Anfahren den Arm anschließen und die Motoren festsetzen.")
-    if not isinstance(point, list) or len(point) != 3:
-        raise ValueError("X, Y und Z des Zielpunkts in mm eingeben.")
-    target = tuple(cal.finite(v) for v in point)
-    workspace = Workspace.from_record(cal.read_record(vision.CALIB)[0])
-    workspace.check_target(target)
-    if roarm.Z_FLOOR is not None and target[2] < roarm.Z_FLOOR:
-        raise ValueError("Der Punkt liegt unter der eingemessenen Mindesthöhe.")
-    if not robot._arm_lock.acquire(blocking=False):
-        raise cal.CalibrationConflict("Eine Armbewegung läuft noch. Punktfahrt nach ihrem Ende starten.")
-    ARMCAL.update(teach_running=True, msg="Der Arm fährt den ausgewählten Punkt an.")
-
-    def run():
-        try:
-            arm = robot.arm_dev
-            start = arm.check_stationary()
-            workspace.check_path(start, target)
-            if not arm.move(*target, spd=roarm.SPEED_LIFT, exact=True):
-                raise RuntimeError("Keine Fahrtbestätigung.")
-            _show_control_action(robot, "curious")
-            actual, settled = arm.settle(target, near_mm=3.)
-            if settled is None or actual is None:
-                raise RuntimeError("Zielposition nicht bestätigt.")
-            ARMCAL["msg"] = "Punkt angefahren. Gemessen: " + " / ".join(f"{n:.1f}" for n in actual) + " mm."
-        except Exception as exc:
-            ARMCAL["msg"] = f"Punktfahrt abgebrochen: {exc}"
-        finally:
-            ARMCAL["teach_running"] = False
-            robot._arm_lock.release()
-    try:
-        threading.Thread(target=run, daemon=True).start()
-    except RuntimeError:
-        ARMCAL["teach_running"] = False
-        robot._arm_lock.release()
-        raise
-
-
-def calibration_api(robot, path, payload=None):
-    import calibration_web as cal
-    import vision
-    if path == "/armcal/workspace":
-        return workspace_api(robot, payload)
-    if path == "/armcal/status":
-        return calibration_status(robot)
-    if path == "/armcal/position":
-        with calibration_access(robot, "position"):
-            p = robot.arm_dev.position()
-        if p is None:
-            raise RuntimeError("Der Arm liefert keine Position.")
-        return {"arm_mm": list(p[:3])}
-    if path == "/armcal/control":
-        action = payload.get("action")
-        if action not in ("tools", "move_point", "grip", "loose", "reset", "auto"):
-            raise ValueError("Unbekannte Aktion.")
-        with calibration_access(robot, action):
-            if action == "tools":
-                robot.tools()
-            elif action == "move_point":
-                move_teach_point(robot, payload.get("point_mm"))
-            elif action == "grip" and payload.get("name") in TOOLS:
-                if ARMCAL["loose"]:
-                    raise cal.CalibrationConflict("Für den Greiftest die Motoren festsetzen.")
-                ARMTEST["msg"] = armtest_run(robot, payload["name"])
-            elif action in ("loose", "reset", "auto"):
-                ARMCAL["msg"] = armcal_action(robot, action, {})
-            else:
-                raise ValueError("Unbekannte Aktion.")
-        return calibration_status(robot)
-
-    old, _ = cal.read_record(vision.CALIB)
-    rev = cal.camera_revision(old)
-    if path == "/armcal/state":
-        return calibration_state(old, rev, calibration_image_size(robot, old))
-    if payload.get("revision") != rev:
-        raise cal.CalibrationConflict("Die gespeicherte Einmessung hat sich geändert. Bitte neu laden.")
-    size = calibration_image_size(robot, old)
-    draft = payload.get("draft")
-    if path == "/armcal/preview":
-        new = cal.build_record(old, draft, size)
-        position = robot.arm_dev.pos if robot.arm_dev else None
-        return cal.preview(new, size, payload, position)
-    if path != "/armcal/save":
-        raise ValueError("Unbekannte Aktion.")
-    with calibration_access(robot, "save"):
-        latest, _ = cal.read_record(vision.CALIB)
-        if cal.camera_revision(latest) != rev:
-            raise cal.CalibrationConflict("Einmessung wurde parallel geändert. Bitte neu laden.")
-        new = cal.build_record(latest, draft, size)
-        apply_calibration(robot, new)
-        return calibration_state(new, cal.camera_revision(new), size)
+def drive_page():
+    tools = "".join(f'<button class="secondary" data-cmd="bring {t}">{t}</button>' for t in TOOLS)
+    return html("Steuern", f"""<h2>Steuern</h2>
+<style>.pad3{{display:grid;grid-template-columns:repeat(3,4.5rem);gap:.5rem;margin-bottom:1rem}}
+.pad3 button{{height:4.5rem;font-size:1.6rem;margin:0;touch-action:none}}</style>
+<p class=hint>Gedrückt halten zum Fahren (auch Pfeiltasten). Loslassen hält an.</p>
+<div class=pad3><span></span><button data-v=1 data-w=0>↑</button><span></span>
+<button data-v=0 data-w=1>↺</button><button data-v=0 data-w=0>■</button><button data-v=0 data-w=-1>↻</button>
+<span></span><button data-v=-1 data-w=0>↓</button><span></span></div>
+<h3>Aufträge</h3>
+<div class=actions>{tools}</div>
+<div class=actions><button data-cmd="come">Komm her</button><button data-cmd="follow">Folge mir</button>
+<button class=secondary data-cmd="follow white_cap">Folge weißer Kappe</button>
+<button class=secondary data-cmd="follow red_hair">Folge roten Haaren</button>
+<button class=secondary data-cmd="follow person">Folge jeder Person</button></div>
+<div class=actions>
+<button class="secondary outline" data-cmd="release">Loslassen</button>
+<button class="secondary outline" data-cmd="open">Greifer auf</button>
+<button class="secondary outline" data-cmd="fistbump">Fistbump</button>
+<button class="secondary outline" data-cmd="light on">Licht an</button>
+<button class="secondary outline" data-cmd="light off">Licht aus</button></div>
+<p id=answer role=status></p>
+<script>
+let timer = null;
+const send = (v, w) => fetch(`/drive?forward=${{v}}&turn=${{w}}`, {{method: "POST"}});
+function start(v, w) {{
+  stop();
+  if (!v && !w) {{ fetch("/stop", {{method: "POST"}}); return; }}
+  send(v, w); timer = setInterval(() => send(v, w), 200);
+}}
+function stop() {{ if (timer) {{ clearInterval(timer); timer = null; send(0, 0); }} }}
+for (const b of document.querySelectorAll(".pad3 button")) {{
+  b.addEventListener("pointerdown", e => {{ e.preventDefault(); start(+b.dataset.v, +b.dataset.w); }});
+  for (const ev of ["pointerup", "pointerleave", "pointercancel"]) b.addEventListener(ev, stop);
+}}
+const keys = {{ArrowUp: [1, 0], ArrowDown: [-1, 0], ArrowLeft: [0, 1], ArrowRight: [0, -1]}};
+addEventListener("keydown", e => {{ if (keys[e.key] && !e.repeat) {{ e.preventDefault(); start(...keys[e.key]); }} }});
+addEventListener("keyup", e => {{ if (keys[e.key]) stop(); }});
+for (const b of document.querySelectorAll("[data-cmd]"))
+  b.addEventListener("click", () => fetch("/cmd", {{method: "POST", body: b.dataset.cmd}})
+    .then(r => r.text()).then(t => answer.textContent = t));
+</script>""", here="/drive")
 
 
 def teach_snapshot(robot):
@@ -2413,7 +1376,6 @@ def teach_save(robot, form):
         counts = table.save_refs(items, embed=finder.embed)
         gcounts = table.save_grasps(grasps, embed=finder.embed) if grasps else {}
         finder.reload()
-        robot._alignment_snapshot = {}
         robot._tools_cache = None
     msg = f"Gespeichert: {len(items)} Vorlagen. Bestand: " + ", ".join(
         f"{'kein Werkzeug' if n == table.NONE else n} {c}x" for n, c in counts.items())
@@ -2422,325 +1384,262 @@ def teach_save(robot, form):
     return msg
 
 
-PAGE = html("Stream", """<div class=cams>
-<article><header><strong>Vorn</strong></header><img data-live-src="/front.jpg" alt="Vorderkamera"></article>
-<article><header><strong>Tisch</strong></header><img data-live-src="/table.jpg" alt="Tischkamera"></article>
-<article><header><strong>Karte</strong><a href="/map/reset" class=secondary>neu anfangen</a></header>
-<img class=pixel data-live-src="/map.jpg" alt="Karte"></article></div>
-<div class=actions><a role=button href="/wake">Clanki ansprechen</a>
-<a role=button class=secondary href="/calibrate">Kalibrierung starten</a>
-<small class=hint>25 s in 1,5–3 m Abstand quer vor dem Roboter gehen, sonst niemand im Bild</small></div>""" + VISION_CONTROLS, here="/")
+# --- Greifen: Einmessen von Hand, geführte Griffe, Greiftest (greifen.py rechnet) ---
+GREIFEN = {"px": None, "roh": None, "werkzeug": None, "griffe": [], "msg": ""}
 
 
-def drive_page(settings=None):
-    """Handsteuerung: Steuerkreuz (gedrückt halten = fahren, loslassen = stehen) + Aufträge per Knopf."""
-    from brain import FOLLOW_LIMITS
-    from brain import NAMES
-    tools = "".join(f'<option value="{t}">{NAMES.get(t, t).split(" ", 1)[-1]}</option>' for t in TOOLS)
-    target_options = "".join(
-        f'<option value="{key}"{" selected" if settings and settings["target"] == key else ""}>{name}</option>'
-        for key, name in (("white_cap", "Weiße Kappe"), ("person", "Alle Personen"), ("red_hair", "Rote Haare (Test)"))
-    )
-    sliders = []
-    for key, label, unit, step in (
-        ("speed", "Tempo", "m/s", 0.05),
-        ("detection_fps", "Erkennungsrate", "Bilder/s", 1),
-        ("search_angle", "Maximaler Suchwinkel", "°", 1),
-        ("stop_distance", "Stoppabstand", "m", 0.1),
-        ("distance_tolerance", "Abstandstoleranz ±", "m", 0.05),
-        ("center_tolerance", "Toleranz um die Bildmitte", "% der Bildbreite", 5),
-    ):
-        low, high = FOLLOW_LIMITS[key]
-        value = f"{settings[key]:g}" if settings is not None else ""
-        sliders.append(f'<label>{label} <output for="{key}">{value}</output> {unit}'
-                       f'<input id="{key}" data-setting type="range" min="{low:g}" max="{high:g}" '
-                       f'step="{step}" value="{value}"></label>')
-        if key == "distance_tolerance":
-            sliders.append('<small class=hint><output id="still-range" for="stop_distance distance_tolerance"></output></small>')
-    return html("Steuern", f"""<hgroup><h2>Steuern</h2><p>Pfeil gedrückt halten (Maus, Finger oder Pfeiltasten),
-loslassen hält an. Manuelle Fahrt übernimmt laufende Fahraufträge.</p></hgroup>
-<div class=cams><article><div class=drive-front><img data-live-src="/front.jpg" alt="Vorderkamera">
-<span id="center-guides" aria-hidden="true"></span></div></article>
-<article class=pad><div class=pad3>
-<span></span><button data-v=1 data-w=0 aria-label="vorwärts">▲</button><span></span>
-<button data-v=0 data-w=1 aria-label="links drehen">◀</button><button class=stop data-v=0 data-w=0 aria-label="Stopp">■</button>
-<button data-v=0 data-w=-1 aria-label="rechts drehen">▶</button>
-<span></span><button data-v=-1 data-w=0 aria-label="rückwärts">▼</button><span></span></div>
-<label><input id="drive_while_gripping" type="checkbox" data-setting{" checked" if settings and settings.get("drive_while_gripping") else ""}>
-Beim Greifen fahren</label>
-<small class=hint>Beim Schließen der Backen geradeaus bis 0,05 m/s bei freiem LiDAR-Fahrweg.</small>
-{"".join(sliders)}
-<small class=hint>Bei 20 % markieren die Linien im Kamerabild 40 und 60 % der Bildbreite.</small>
-<label>Zielperson <select id=target data-setting>{target_options}</select></label>
-<div class=actions><button data-cmd="come">Komm her</button><button data-cmd="follow">Folgen</button></div>
-<fieldset id="arm-light"><legend>Armbeleuchtung</legend>
-<div class=actions><button type="button" data-light=on disabled>Licht ein</button>
-<button type="button" data-light=off class=secondary disabled>Licht aus</button>
-<button type="button" id="light-refresh" class="secondary outline">Status aktualisieren</button></div>
-<small id="light-status" role=status>Lichtstatus wird geladen …</small></fieldset>
-<fieldset><legend>Greifer und Armmotoren</legend>
-<div class=grasp-actions><button type=button id=operator-grip aria-describedby=control-state disabled>Greifer</button>
-<button type=button id=operator-torque class=secondary aria-describedby=control-state disabled>Armmotoren</button></div>
-<small id=control-state role=status>Armstatus wird geladen …</small>
-<p id=control-result role=status></p></fieldset>
-<h4>Aufträge</h4><form id=grasp-order>
-<label>Werkzeugauftrag <select name=tool required><option value="" selected disabled>Werkzeug auswählen</option>{tools}</select></label>
-<button type=submit>Werkzeug holen</button></form>
-<div class=actions><button type=button data-cmd="fistbump">Fistbump anbieten</button>
-</div>
-<p>Fistbump am echten Arm: Leeren Greifer mit freien Backen schließen, Hand zeigen und das Angebot starten.
-Nach „Fistbump bereit“ kannst du den stillstehenden Greifer antippen.</p>
-<p id=msg class=msg></p><p id=arm-status role=status></p></article></div>
-<style>.pad3{{display:grid;grid-template-columns:repeat(3,4.5rem);gap:.5rem;justify-content:center;margin-bottom:1rem}}
-.pad3 button{{height:4.5rem;font-size:1.6rem;margin:0;touch-action:none}}
-.drive-front{{position:relative}}
-#center-guides{{position:absolute;inset-block:0;left:50%;transform:translateX(-50%);border-inline:1px dashed #fffc;
-    filter:drop-shadow(0 0 1px #000);pointer-events:none}}</style>
-<script>
-const controls = document.querySelectorAll("[data-setting]");
-const msg = document.getElementById("msg");
-const standoff = document.getElementById("stop_distance");
-const tolerance = document.getElementById("distance_tolerance");
-const stillRange = document.getElementById("still-range");
-const horizontalCenter = document.getElementById("center_tolerance");
-const guides = document.getElementById("center-guides");
-const metres = new Intl.NumberFormat("de-DE", {{minimumFractionDigits: 2, maximumFractionDigits: 2}});
-let pending = {{}}, request = null;
-function showStillRange() {{
-  const center = standoff.valueAsNumber, radius = tolerance.valueAsNumber;
-  const text = `Abstandsbereich von ${{metres.format(center - radius)}} bis ${{metres.format(center + radius)}} m`;
-  if (stillRange.value !== text) stillRange.value = text;
-}}
-showStillRange();
-function showValue(control, value = control.value) {{
-  const output = control.parentElement.querySelector("output");
-  if (output) output.value = value;
-  if (control === horizontalCenter) guides.style.width = value + "%";
-}}
-showValue(horizontalCenter);
-async function exchangeSettings() {{
-  let changes;
-  try {{
-    do {{
-      changes = pending;
-      pending = {{}};
-      const options = Object.keys(changes).length
-        ? {{method: "POST", headers: {{"Content-Type": "application/json"}}, body: JSON.stringify(changes)}}
-        : {{cache: "no-store"}};
-      const response = await fetch("/follow-settings", options);
-      if (!response.ok) throw new Error("Fahreinstellungen konnten nicht übernommen werden.");
-      const values = await response.json();
-      controls.forEach(control => {{
-        if (!(control.id in pending)) {{
-          if (control.type === "checkbox") control.checked = values[control.id] === true;
-          else control.value = values[control.id];
-          showValue(control, values[control.id]);
-        }}
-      }});
-      showStillRange();
-    }} while (Object.keys(pending).length);
-    return true;
-  }} catch (error) {{
-    pending = {{...changes, ...pending}};
-    msg.textContent = error.message;
-    return false;
-  }}
-}}
-function syncSettings() {{
-  if (!request) request = exchangeSettings().finally(() => {{ request = null; }});
-  return request;
-}}
-controls.forEach(control => control.addEventListener("input", () => {{
-  showValue(control);
-  if (control === standoff || control === tolerance) showStillRange();
-  pending[control.id] = control.type === "checkbox" ? control.checked :
-    control.type === "range" ? control.valueAsNumber : control.value;
-  syncSettings();
-}}));
-setInterval(() => {{ if (!document.hidden) syncSettings(); }}, 2000);
-let timer = null, cur = null, commandTicket = 0;
-document.querySelector("nav button.stop").addEventListener("click", () => {{ commandTicket++; stopDrive(); }});
-async function send(v, w) {{
-  try {{
-    const response = await fetch(`/drive?forward=${{v}}&turn=${{w}}`, {{method: "POST"}});
-    if (!response.ok && (v || w)) {{
-      const state = await response.json();
-      if (cur) msg.textContent = state.error || "Fahrt derzeit gesperrt.";
-    }}
-  }} catch {{
-    if (cur) msg.textContent = "Fahrbefehl konnte nicht übertragen werden.";
-  }}
-}}
-function go(b) {{
-  commandTicket++;  // Manuell fahren oder stoppen verwirft einen noch auf Einstellungen wartenden Auftrag.
-  const v = Number(b.dataset.v), w = Number(b.dataset.w);
-  stopDrive();
-  if (!v && !w) {{ fetch("/stop", {{method: "POST"}}); return; }}
-  cur = b; send(v, w); timer = setInterval(() => send(v, w), 200);
-}}
-function stopDrive() {{ if (timer) clearInterval(timer); timer = null; if (cur) send(0, 0); cur = null; }}
-document.querySelectorAll(".pad3 button").forEach(b => {{
-  b.addEventListener("pointerdown", e => {{ e.preventDefault(); b.setPointerCapture(e.pointerId); go(b); }});
-  ["pointerup", "pointercancel", "lostpointercapture"].forEach(t => b.addEventListener(t, stopDrive));
-}});
-const pads = [...document.querySelectorAll(".pad3 button")].filter(b => b.dataset.v !== undefined);
-const byKey = {{ArrowUp: pads[0], ArrowLeft: pads[1], ArrowRight: pads[3], ArrowDown: pads[4]}};
-addEventListener("keydown", e => {{
-  if (byKey[e.key] && !e.repeat && !e.target.closest?.("input, select, textarea, [contenteditable]")) {{
-    e.preventDefault();
-    go(byKey[e.key]);
-  }}
-}});
-addEventListener("keyup", e => {{ if (byKey[e.key]) stopDrive(); }});
-addEventListener("blur", stopDrive);
-async function submitCommand(command) {{
-  const ticket = ++commandTicket;
-  if ((request || Object.keys(pending).length) && !await syncSettings()) return;
-  if (ticket !== commandTicket) return;
-  const response = await fetch("/cmd", {{method: "POST", body: command}});
-  msg.textContent = await response.text();
-}}
-document.querySelectorAll("[data-cmd]").forEach(b => b.addEventListener("click", () => submitCommand(b.dataset.cmd)));
-const graspOrder = document.getElementById("grasp-order");
-graspOrder.addEventListener("submit", e => {{
-  e.preventDefault();
-  const tool = graspOrder.elements.tool.value;
-  if (tool) submitCommand("bring " + tool);
-}});
-const lightButtons = document.querySelectorAll("#arm-light [data-light]");
-const lightRefresh = document.getElementById("light-refresh");
-const lightStatus = document.getElementById("light-status");
-async function armLight(enabled) {{
-  if (lightRefresh.disabled) return;
-  const write = typeof enabled === "boolean";
-  lightRefresh.disabled = true;
-  lightButtons.forEach(b => b.disabled = true);
-  lightStatus.textContent = write ? "Lichtbefehl wird gesendet …" : "Lichtstatus wird geladen …";
-  try {{
-    const options = {{cache: "no-store", signal: AbortSignal.timeout(10000)}};
-    if (write) Object.assign(options, {{method: "POST", headers: {{"Content-Type": "application/json"}},
-                                      body: JSON.stringify({{enabled}})}});
-    const response = await fetch("/arm/light", options);
-    const state = await response.json();
-    if (!response.ok) throw new Error(state.error || "Serverfehler " + response.status);
-    if (typeof state.available !== "boolean" || (state.enabled !== null && typeof state.enabled !== "boolean"))
-      throw new Error("Ungültige Antwort vom Roboter.");
-    lightButtons.forEach(b => b.disabled = !state.available);
-    if (!state.available) lightStatus.textContent = "Armbeleuchtung nicht verfügbar.";
-    else if (state.enabled === null) lightStatus.textContent = "Lichtstatus unbekannt.";
-    else lightStatus.textContent = state.enabled ? "Zuletzt wurde „Licht ein“ gesendet." : "Zuletzt wurde „Licht aus“ gesendet.";
-  }} catch (error) {{
-    lightStatus.textContent = (write ? "Lichtbefehl nicht bestätigt. " : "Lichtstatus nicht verfügbar. ") + error.message;
-  }} finally {{ lightRefresh.disabled = false; }}
-}}
-lightButtons.forEach(b => b.addEventListener("click", () => armLight(b.dataset.light === "on")));
-lightRefresh.addEventListener("click", () => armLight());
-armLight();
-
-const armStatus = document.getElementById("arm-status");
-const gripButton = document.getElementById("operator-grip");
-const torqueButton = document.getElementById("operator-torque");
-const controlState = document.getElementById("control-state");
-const controlResult = document.getElementById("control-result");
-let stateTimer, stateVersion = 0, armCommandPending = false;
-async function showArmStatus() {{
-  if (armCommandPending) return;
-  const version = ++stateVersion;
-  try {{
-    const r = await fetch("/operator-controls", {{cache: "no-store", signal: AbortSignal.timeout(6000)}});
-    if (!r.ok) throw new Error();
-    const state = await r.json();
-    if (version !== stateVersion) return;
-    if (!["grip", "release"].includes(state.grip_action) || typeof state.grip_label !== "string"
-        || typeof state.motors_loose !== "boolean") throw new Error();
-    gripButton.dataset.action = state.grip_action;
-    gripButton.textContent = state.grip_label;
-    gripButton.disabled = state.grip_available !== true;
-    torqueButton.dataset.action = state.motors_loose ? "reset" : "loose";
-    torqueButton.textContent = state.motors_loose ? "Motoren festsetzen" : "Motoren lösen";
-    torqueButton.disabled = state.torque_available !== true;
-    const motors = state.motors_loose ? "Armmotoren gelöst." : state.torque_available ? "Arm vor dem Lösen festhalten." : "";
-    const gripReason = state.grip_reason || "", torqueReason = state.torque_reason || "";
-    gripButton.title = gripReason; torqueButton.title = torqueReason;
-    const reasons = gripReason && torqueReason && gripReason !== torqueReason
-      ? ["Greifer · " + gripReason, "Armmotoren · " + torqueReason] : [gripReason || torqueReason || state.reason];
-    const note = [motors, ...reasons].filter(Boolean).join(" ");
-    if (controlState.textContent !== note) controlState.textContent = note;
-    if (armStatus.textContent !== state.status) armStatus.textContent = state.status || "";
-  }} catch {{
-    if (version !== stateVersion) return;
-    gripButton.disabled = torqueButton.disabled = true;
-    controlState.textContent = "Armstatus momentan nicht erreichbar.";
-    armStatus.textContent = "";
-  }} finally {{
-    if (version === stateVersion) stateTimer = setTimeout(showArmStatus, 750);
-  }}
-}}
-[gripButton, torqueButton].forEach(button => button.addEventListener("click", async event => {{
-  if (button.disabled || armCommandPending || event.detail > 1) return;
-  const action = button.dataset.action;
-  armCommandPending = true;
-  ++commandTicket; ++stateVersion; clearTimeout(stateTimer);
-  gripButton.disabled = torqueButton.disabled = true;
-  controlResult.textContent = "Befehl wird gesendet …";
-  try {{
-    const gripper = button === gripButton;
-    const options = {{method: "POST", body: gripper ? action : JSON.stringify({{action}}), signal: AbortSignal.timeout(15000)}};
-    if (!gripper) options.headers = {{"Content-Type": "application/json"}};
-    const r = await fetch(gripper ? "/cmd" : "/armcal/control", options);
-    if (gripper) {{
-      const text = await r.text();
-      if (!r.ok) throw new Error(text || "Serverfehler " + r.status);
-      controlResult.textContent = text;
-    }} else {{
-      const result = await r.json();
-      if (!r.ok) throw new Error(result.error || "Serverfehler " + r.status);
-      controlResult.textContent = result.message;
-    }}
-  }} catch (error) {{ controlResult.textContent = "Befehl nicht bestätigt. " + error.message; }}
-  finally {{ armCommandPending = false; showArmStatus(); }}
-}}));
-showArmStatus();
-</script>""", here="/drive")
+def greifen_frei(robot, brain):
+    """Darf die Seite Greifen den Arm bewegen oder lösen? -> Grund oder None."""
+    if robot.arm_dev is None:
+        return "Kein RoArm angeschlossen."
+    if brain is not None and brain.state != "IDLE":
+        return "Erst den laufenden Auftrag stoppen."
+    if robot.calibrating or getattr(robot, "_arm_jobs", 0) or robot._arm_lock.locked():
+        return "Der Arm bewegt sich noch."
+    if robot.holding is not None or getattr(robot, "manual_grip", False) or robot.arm not in ("home", "unparked"):
+        return "Der Arm hält etwas oder ist nicht in Ruhe (Greifer auf: Steuern → „Greifer auf“)."
+    if robot.v or robot.w:
+        return "Erst die Fahrbasis anhalten."
+    return None
 
 
-def serve(robot, port, wake=None, stop=None, command=None, abort=None, brain=None, *, host="::", manual_drive=None,
-          restart=None):
-    """Weboberfläche mit Live-Einzelbildern und MJPEG-Ansichten."""
+def greifen_bild(robot):
+    """Tischbild mit Einmesspunkten (grün gut, rot neu messen), gesetztem Bildpunkt, erkannten Werkzeugen,
+    Clankis Greifpunkt und - bei gelöstem Arm - der Greiferposition laut Arm."""
     import cv2
+    import greifen
+    img = robot.table_raw_frame().copy()
+    e = robot.greifen
+    for d in robot.table_dets:
+        if d["name"] in TOOLS:
+            cv2.polylines(img, [d["poly"].astype("int32")], True, (80, 220, 80), 2)
+            x, y = map(int, d["center"])
+            cv2.circle(img, (x, y), 5, (80, 220, 80), -1)
+            cv2.putText(img, d["name"], (x + 8, y - 8), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (80, 220, 80), 2)
+    for i, p in enumerate(e.punkte):
+        bad = e.fehler and e.fehler[i] > greifen.GUT_MM
+        color = (40, 40, 230) if bad else (40, 200, 40)
+        cv2.circle(img, (int(p[0]), int(p[1])), 9, color, 3)
+        label = f"{i + 1}" + (f" {e.fehler[i]:.0f} mm" if e.fehler else "")
+        cv2.putText(img, label, (int(p[0]) + 12, int(p[1]) - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
+    if GREIFEN["px"]:
+        cv2.drawMarker(img, tuple(map(int, GREIFEN["px"])), (0, 220, 255), cv2.MARKER_CROSS, 30, 2)
+    if e.fertig:
+        import numpy as np
+        Hi = np.linalg.inv(e.H)
+        to_px = lambda x, y: tuple(int(v) for v in greifen._abbilden(Hi, [(x, y)])[0])
+        if GREIFEN["roh"]:
+            cv2.circle(img, to_px(*GREIFEN["roh"][:2]), 8, (255, 0, 255), 3)
+        if robot.arm_dev is not None and robot.arm_dev.loose and (p := robot.arm_dev.position()):
+            cv2.drawMarker(img, to_px(*p[:2]), (255, 255, 0), cv2.MARKER_TILTED_CROSS, 26, 3)
+    return cv2.imencode(".jpg", img)[1].tobytes()
+
+
+def greifen_status(robot):
+    e = robot.greifen
+    return {"msg": GREIFEN["msg"], "locker": robot.arm_dev is not None and robot.arm_dev.loose,
+            "laeuft": robot.calibrating, "fertig": e.fertig, "versatz": e.versatz,
+            "punkte": [round(f, 1) for f in e.fehler] if e.fehler else [None] * len(e.punkte),
+            "px": GREIFEN["px"], "werkzeug": GREIFEN["werkzeug"], "griffe": len(GREIFEN["griffe"]),
+            "werkzeuge": sorted({d["name"] for d in robot.table_dets if d["name"] in TOOLS})}
+
+
+def _speichern(robot, e):
+    import greifen
+    greifen.schreiben(e.daten())
+    robot.reload_greifen()
+
+
+def greifen_aktion(robot, brain, action, data):
+    """Ein Schritt auf der Seite Greifen. -> Meldung."""
+    import greifen
+    import roarm
+    arm = robot.arm_dev
+    e = greifen.Einmessung(robot.greifen.daten())
+    if action == "klick":
+        GREIFEN["px"] = (float(data["x"]), float(data["y"]))
+        return "Bildpunkt gesetzt. Arm festhalten, „Arm locker“, Greifermitte auf die Marke, „Punkt übernehmen“."
+    if action == "erkennen":
+        found = robot.tools()
+        return "Erkannt: " + (", ".join(found) or "keine Werkzeuge")
+    if action == "punkt_weg":
+        if e.punkte:
+            e.punkte.pop()
+            _speichern(robot, e)
+        return f"Letzten Punkt gelöscht, noch {len(e.punkte)}."
+    if action == "punkte_neu":
+        _speichern(robot, greifen.Einmessung({"versatz": e.versatz}))
+        GREIFEN.update(px=None, roh=None, griffe=[])
+        return "Alle Punkte gelöscht. Neu einmessen."
+    if action == "griffe_weg":
+        GREIFEN.update(roh=None, griffe=[])
+        return "Geführte Griffe verworfen."
+    if action == "fest":
+        if arm is None:
+            return "Kein RoArm angeschlossen."
+        arm.torque(True)
+        return "Motoren fest."
+    with DRIVE_CAL_LOCK:
+        if reason := greifen_frei(robot, brain):
+            return reason
+        if action == "locker":
+            arm.grip(False)
+            arm.torque(False)
+            return "Motoren locker: Arm von Hand führen. Gelber Punkt im Bild = Greifer laut Arm."
+        if action == "punkt":
+            if GREIFEN["px"] is None:
+                return "Erst die Marke im Bild anklicken."
+            p = arm.position()
+            if p is None:
+                return "Arm antwortet nicht."
+            e.punkte.append([*GREIFEN["px"], *p])
+            GREIFEN["px"] = None
+            _speichern(robot, e)
+            e = robot.greifen
+            if not e.fertig:
+                return f"Punkt {len(e.punkte)} gespeichert (x {p[0]:.0f}, y {p[1]:.0f}, z {p[2]:.0f} mm). " \
+                       f"Noch {greifen.MIN_PUNKTE - len(e.punkte)} bis zur ersten Einmessung."
+            worst = max(e.fehler)
+            return (f"Punkt {len(e.punkte)} gespeichert. Größter Restfehler {worst:.1f} mm"
+                    + (" – rote Punkte löschen und neu messen." if worst > greifen.GUT_MM else "."))
+        if action == "zeigen":
+            name = data.get("name")
+            if not e.fertig:
+                return "Erst mindestens vier Punkte einmessen."
+            pos = robot.tools().get(name)
+            if pos is None:
+                return f"{name} gerade nicht erkannt."
+            GREIFEN.update(werkzeug=name, roh=e.roh(pos[0] * 1000, pos[1] * 1000))
+            return (f"Lila Kreis = Clankis Greifpunkt an {name}. Arm festhalten, „Arm locker“, Greifer so hinführen, "
+                    f"wie er greifen soll, dann „Greifen“.")
+        if action == "greifen":
+            if GREIFEN["roh"] is None:
+                return "Erst ein Werkzeug zeigen lassen."
+            if not arm.loose:
+                return "Erst „Arm locker“ und den Greifer hinführen."
+            robot.calibrating = True
+            try:
+                with robot._arm_lock:
+                    arm.torque(True)
+                    time.sleep(0.3)
+                    p, _ = arm.settle()
+                    if p is None:
+                        return "Arm antwortet nicht."
+                    arm.grip(True)
+                    GREIFEN["griffe"].append((GREIFEN["roh"], p))
+                    arm.grip(False)
+                    arm.move(p[0], p[1], p[2] + roarm.LIFT_MM, spd=roarm.SPEED_LIFT)
+                    arm.rest()
+            finally:
+                robot.calibrating = False
+            GREIFEN["roh"] = None
+            n = len(GREIFEN["griffe"])
+            if n < greifen.ANZAHL_GRIFFE:
+                return f"Griff {n}/{greifen.ANZAHL_GRIFFE} gemerkt. Werkzeug woanders hinlegen, wieder „zeigen“."
+            e.versatz, streuung = e.versatz_aus(GREIFEN["griffe"])
+            GREIFEN["griffe"] = []
+            _speichern(robot, e)
+            quer, entlang, hoehe = e.versatz
+            return (f"Versatz gespeichert: quer {quer:+.1f}, entlang {entlang:+.1f} mm, Höhe {hoehe:.1f} mm über dem "
+                    f"Tisch. Streuung {streuung:.1f} mm" + (" – zu groß, Punkte prüfen und neu führen." if
+                                                           streuung > greifen.GUT_MM else "."))
+        if action == "test":
+            name = data.get("name")
+            if not e.fertig:
+                return "Erst einmessen."
+            pos = robot.tools().get(name)
+            if pos is None:
+                return f"{name} gerade nicht erkannt."
+            if problem := robot.grasp_problem(name):
+                return f"{name}: " + ("zu schräg zur Armrichtung." if problem == "skew" else "zu breit für den Greifer.")
+            target = e.ziel(pos[0] * 1000, pos[1] * 1000)
+            robot.calibrating = True
+
+            def run():
+                try:
+                    with robot._arm_lock:
+                        ok = arm.pick(*target)
+                        time.sleep(1.0)
+                        arm.place(*target)
+                        arm.rest()
+                    GREIFEN["msg"] = (f"Greiftest {name} bei x {target[0]:.0f}, y {target[1]:.0f}, z {target[2]:.0f} mm: "
+                                      + ("gehalten." if ok else "daneben (Greifer ganz zu)."))
+                    log(GREIFEN["msg"])
+                except Exception as exc:
+                    GREIFEN["msg"] = f"Arm-Fehler: {exc}"
+                    robot._arm_failed(exc)
+                finally:
+                    robot.calibrating = False
+            threading.Thread(target=run, daemon=True).start()
+            return f"Greife {name} bei x {target[0]:.0f}, y {target[1]:.0f}, z {target[2]:.0f} mm …"
+    raise ValueError("Unbekannte Aktion.")
+
+
+def greifen_page():
+    tools = "".join(f'<option>{t}</option>' for t in TOOLS)
+    return html("Greifen", f"""<h2>Greifen einmessen</h2>
+<div class=cams><article><img id=bild src="/greifen.jpg" alt="Tischkamera" style="cursor:crosshair"></article>
+<article><p id=msg class=msg role=status></p><p id=info class=hint></p>
+<details open><summary><strong>1 · Punkte</strong></summary>
+<p class=hint>Marke (Münze, Klebepunkt) auf den Tisch legen und im Bild anklicken. Arm festhalten, „Arm locker“,
+Greifermitte (zwischen den Backen) genau auf die Marke setzen, „Punkt übernehmen“. 5–6 Punkte über den ganzen Tisch
+verteilt. Rote Punkte (Restfehler über 5 mm) löschen und neu messen.</p>
+<div class=actions><button data-a=locker>Arm locker</button><button data-a=punkt>Punkt übernehmen</button>
+<button class=secondary data-a=fest>Arm fest</button></div>
+<div class=actions><button class="secondary outline" data-a=punkt_weg>Letzten Punkt löschen</button>
+<button class="secondary outline" data-a=punkte_neu>Alle Punkte löschen</button></div></details>
+<details open><summary><strong>2 · Drei geführte Griffe</strong></summary>
+<p class=hint>Werkzeug hinlegen, „zeigen“: lila Kreis = Clankis Greifpunkt. Arm festhalten, „Arm locker“, Greifer so
+hinführen, wie er das Werkzeug dort greifen soll, „Greifen“. Dreimal, jedes Mal woanders hingelegt.</p>
+<div class=actions><select id=werkzeug>{tools}</select><button class=secondary data-a=zeigen>zeigen</button>
+<button data-a=locker>Arm locker</button><button data-a=greifen>Greifen</button></div>
+<div class=actions><button class="secondary outline" data-a=griffe_weg>Griffe verwerfen</button></div></details>
+<details open><summary><strong>3 · Greiftest</strong></summary>
+<p class=hint>Clanki greift das gewählte Werkzeug mit der Einmessung, hebt es an und legt es wieder ab.</p>
+<div class=actions><button class=secondary data-a=erkennen>Werkzeuge erkennen</button>
+<button data-a=test>Greiftest</button></div></details></article></div>
+<script>
+const post = (a, extra = {{}}) => fetch("/greifen", {{method: "POST", headers: {{"Content-Type": "application/json"}},
+  body: JSON.stringify({{action: a, name: werkzeug.value, ...extra}})}}).then(r => r.json()).then(show);
+function show(s) {{
+  msg.textContent = s.msg || "";
+  const p = s.punkte.map((f, i) => `${{i + 1}}: ${{f === null ? "–" : f + " mm"}}`).join(" · ");
+  info.textContent = `${{s.fertig ? "Eingemessen" : "Nicht eingemessen"}} · Punkte ${{p || "keine"}} · Versatz quer ` +
+    `${{s.versatz[0]}} / entlang ${{s.versatz[1]}} / Höhe ${{s.versatz[2]}} mm · Griffe ${{s.griffe}}/3` +
+    (s.locker ? " · Motoren LOCKER" : "") + (s.laeuft ? " · Arm fährt" : "") +
+    (s.werkzeuge.length ? " · erkannt: " + s.werkzeuge.join(", ") : "");
+}}
+for (const b of document.querySelectorAll("[data-a]")) b.addEventListener("click", () => post(b.dataset.a));
+bild.addEventListener("click", e => {{
+  const r = bild.getBoundingClientRect();
+  post("klick", {{x: (e.clientX - r.left) * bild.naturalWidth / r.width, y: (e.clientY - r.top) * bild.naturalHeight / r.height}});
+}});
+setInterval(() => {{
+  const next = new Image();
+  next.onload = () => bild.src = next.src;
+  next.src = "/greifen.jpg?t=" + Date.now();
+  fetch("/greifen/status").then(r => r.json()).then(show);
+}}, 800);
+</script>""", here="/greifen")
+
+
+def serve(robot, port, wake=None, stop=None, command=None, abort=None, brain=None, *, host="::", manual_drive=None):
+    """Weboberfläche: Stream, Steuern, Anlernen, Greifen."""
     import json
-    import calibration_web as cal
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-    from uuid import uuid4
+    from urllib.parse import parse_qs, urlparse
 
-    instance = uuid4().hex
-
-    if brain is None:  # standalone real_robot.py --http: dieselben Reglereinstellungen für die Handsteuerung
+    if brain is None:  # standalone real_robot.py --http
         from brain import Brain
         brain = Brain(robot)
-
     if hasattr(robot, "vision_brain"):
         robot.vision_brain = brain
-    monitor = ProcessMonitor()
-    output_volume = OutputVolume()
+    if getattr(robot, "vision_mode", "auto") == "off":
+        robot.set_vision_mode("auto")  # ponytail: Schalter gibt es im Browser nicht mehr; Erkennung läuft immer
     streams = {path: JpegStream(view, robot) for path, view in
                (("/front", compose), ("/table", compose_table), ("/map", compose_map))}
-    snapshots = {f"{path}.jpg": stream for path, stream in streams.items()}
-    table_requested_at = -math.inf
-    gripper_requested_at = -math.inf
-    gripper_requested = threading.Event()
-    gripper_sample = None
 
-    class Stream(BaseHTTPRequestHandler):
-        def _json(self, data, status=200):
-            body = json.dumps(data).encode()
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-
+    class Handler(BaseHTTPRequestHandler):
         def _body(self, data, kind, status=200):
             self.send_response(status)
             self.send_header("Content-Type", kind)
@@ -2749,403 +1648,108 @@ def serve(robot, port, wake=None, stop=None, command=None, abort=None, brain=Non
             self.end_headers()
             self.wfile.write(data)
 
-        def _json_object(self, limit):
-            size = int(self.headers.get("Content-Length", "0"))
-            if not 0 < size <= limit:
-                raise ValueError("Größe der Anfrage ungültig.")
-            payload = json.loads(self.rfile.read(size))
-            if not isinstance(payload, dict):
-                raise ValueError("Ein JSON-Objekt wird erwartet.")
-            return payload
+        def _json(self, data, status=200):
+            self._body(json.dumps(data).encode(), "application/json", status)
 
-        def _volume(self, post=False):
-            if post and self.headers.get_content_type() != "application/json":
-                self._json({"error": "Die Lautstärke als JSON senden."}, 415)
-                return
-            try:
-                if post:
-                    payload = self._json_object(64)
-                    percent = payload.get("percent")
-                    if set(payload) != {"percent"} or type(percent) is not int or not 0 <= percent <= 100:
-                        raise ValueError("Die Lautstärke muss eine ganze Zahl zwischen 0 und 100 sein.")
-                    result = output_volume.set_percent(percent)
-                else:
-                    result = output_volume.snapshot()
-            except ValueError as exc:
-                self._json({"error": str(exc)}, 400)
-            except RuntimeError as exc:
-                self._json({"error": str(exc)}, 503)
-            else:
-                self._json(result)
+        def _html(self, page):
+            self._body(page.encode(), "text/html; charset=utf-8")
 
-        def _arm_light(self, post=False):
-            try:
-                if post:
-                    payload = self._json_object(1024)
-                    if set(payload) != {"enabled"} or type(payload["enabled"]) is not bool:
-                        raise ValueError("Für enabled wird true oder false erwartet.")
-                    brain.apply_arm_light(payload["enabled"])
-                result, status = robot.arm_light_state(), 200
-            except ValueError as exc:
-                result, status = {"error": str(exc)}, 400
-            except (OSError, RuntimeError) as exc:
-                result, status = {"error": str(exc)}, 503
-            self._json(result, status)
-
-        def _calibration(self, path, post=False):
-            try:
-                payload = None
-                if post:
-                    limit = 1024 * 1024 if path == "/armcal/workspace" else 65536
-                    payload = self._json_object(limit)
-                if path == "/armcal/raw.jpg":
-                    frame = robot.table_raw_frame()
-                    if frame is None:
-                        raise RuntimeError("Die Tischkamera liefert noch kein Bild.")
-                    self._body(cv2.imencode(".jpg", frame)[1].tobytes(), "image/jpeg")
-                    return
-                result = calibration_api(robot, path, payload)
-                data = json.dumps(result, allow_nan=False).encode()
-            except cal.CalibrationConflict as exc:
-                data, status = json.dumps({"error": str(exc)}).encode(), 409
-            except (KeyError, ValueError, TypeError, IndexError, OverflowError) as exc:
-                data, status = json.dumps({"error": str(exc)}).encode(), 400
-            except (RuntimeError, OSError, SystemExit, cv2.error, ImportError) as exc:
-                data, status = json.dumps({"error": str(exc)}).encode(), 503
-            else:
-                status = 200
-            self._body(data, "application/json; charset=utf-8", status)
+        def _back(self, to="/"):
+            self.send_response(303)
+            self.send_header("Location", to)
+            self.end_headers()
 
         def do_GET(self):
-            nonlocal table_requested_at, gripper_requested_at
-            from urllib.parse import parse_qs, urlparse
-            url = urlparse(self.path)
-            if brain._restarting and (url.path.startswith(("/armcal/", "/armtest/"))
-                                     or url.path in ("/wake", "/calibrate", "/teach", "/map/reset")):
-                self._json({"error": "Clanki startet neu."}, 409)
-                return
-            snapshot = snapshots.get(url.path)
-            if snapshot is not None:
-                if url.path == "/table.jpg":
-                    table_requested_at = time.monotonic()
-                try:
-                    try:
-                        jpeg = snapshot.jpeg()
-                    except (OSError, RuntimeError, cv2.error):
-                        self._json({"error": "Kein Kamerabild verfügbar."}, 503)
-                    else:
-                        self._body(jpeg, "image/jpeg")
-                except ConnectionError:
-                    pass  # Der Browser hat die Anfrage abgebrochen.
-                return
-            if url.path == "/volume":
-                self._volume()
-                return
-            if url.path == "/status":
-                self._json({"text": status_text(robot, brain), "cpu_celsius": pi_temperature(), "instance": instance,
-                            "drive_temperatures": drive_temperatures(robot)})
-                return
-            if url.path == "/vision":
-                self._json(robot.vision_status())
-                return
-            if url.path == "/system/status":
-                self._json(monitor.snapshot())
-                return
-            if url.path == "/system":
-                self._body(html("Taskmanager", SYSTEM_BODY, here="/system").encode(),
-                           "text/html; charset=utf-8")
-                return
-            if url.path == "/follow-settings":
-                self._json(brain.follow_settings)
-                return
-            if url.path == "/arm/light":
-                self._arm_light()
-                return
-            if url.path == "/operator-status":
-                status = command("armstatus") if command else "Ablaufsteuerung nicht verbunden."
-                self._body(status.encode(), "text/plain; charset=utf-8")
-                return
-            if url.path == "/operator-controls":
-                self._json(operator_controls(robot, brain, command is not None))
-                return
-            if url.path == "/armcal/live-position":
-                gripper_requested_at = time.monotonic()
-                gripper_requested.set()
-                arm = getattr(robot, "arm_dev", None)
-                sample = gripper_sample
-                if arm is None:
-                    result = {"state": "disconnected", "arm": None}
-                else:
-                    age = time.monotonic() - sample[1] if sample is not None and sample[0] is arm else math.inf
-                    if age <= LIVE_GRIPPER_MAX_AGE:
-                        result = {"state": "ok", "arm": sample[2], "age_ms": round(age * 1000)}
-                    else:
-                        result = {"state": "unavailable", "arm": None}
-                self._json(result)
-                return
-            if url.path in ("/armcal/state", "/armcal/status", "/armcal/raw.jpg", "/armcal/position", "/armcal/workspace"):
-                self._calibration(url.path)
-                return
-            if url.path in ("/calibration.css", "/calibration.js", "/workspace.js", "/setup3d.js"):
-                kind = "text/css" if url.path.endswith(".css") else "text/javascript"
-                with open(os.path.join(WEB, url.path[1:]), "rb") as f:
-                    self._body(f.read(), kind + "; charset=utf-8")
-                return
-            if url.path.startswith("/armcal"):
-                if url.path == "/armcal.jpg":
-                    body, kind = armcal_image(robot), "image/jpeg"
-                elif url.path == "/armcal":
-                    body, kind = armcal_page().encode(), "text/html; charset=utf-8"
-                else:  # /armcal/<schritt>: ausführen, dann zurück zur Seite
-                    try:
-                        action = url.path.split("/")[-1]
-                        with cal.LOCK:
-                            if action == "arm":
-                                access = "position"
-                            elif action == "click":
-                                access = "reset" if ARMCAL["loose"] and len(ARMCAL["pairs"]) == 3 else "save"
-                            elif action in ("auto", "reset", "loose"):
-                                access = action
-                            else:
-                                raise ValueError("Unbekannte Aktion.")
-                            with calibration_access(robot, access):
-                                ARMCAL["msg"] = armcal_action(robot, action, {k: v[0] for k, v in parse_qs(url.query).items()})
-                    except (ValueError, RuntimeError) as exc:
-                        ARMCAL["msg"] = str(exc)
-                    self.send_response(303)
-                    self.send_header("Location", "/armcal")
-                    self.end_headers()
-                    return
-                self.send_response(200)
-                self.send_header("Content-Type", kind)
-                self.end_headers()
-                self.wfile.write(body)
-                return
-            if url.path.startswith("/armtest"):
-                try:
-                    if url.path == "/armtest/offset":
-                        params = {k: v[0] for k, v in parse_qs(url.query).items()}
-                        with calibration_access(robot, "save"):
-                            import vision
-                            record, _ = cal.read_record(vision.CALIB)
-                            record["pick_offset_mm"] = [cal.finite(params.get(k, 0)) for k in ("dx", "dy")]
-                            if "ds" in params:
-                                record["grip_side_mm"] = cal.finite(params["ds"])
-                            if "dz" in params:
-                                record["grab_table_mm"] = cal.finite(params["dz"])
-                            apply_calibration(robot, record)
-                            ARMTEST["msg"] = "Greiferwerte gespeichert."
-                    elif url.path[len("/armtest/"):] in TOOLS:
-                        calibration_api(robot, "/armcal/control", {"action": "grip", "name": url.path.rsplit("/", 1)[1]})
-                except (ValueError, RuntimeError) as exc:
-                    ARMTEST["msg"] = str(exc)
-                self.send_response(303)
-                self.send_header("Location", "/armcal#greiftest")
-                self.end_headers()
-                return
-            if url.path == "/pico.css":  # Pico liegt im Repo: Seiten sehen auch ohne Internet gut aus
-                self.send_response(200)
-                self.send_header("Content-Type", "text/css")
-                self.send_header("Cache-Control", "no-cache")
-                self.end_headers()
+            path = urlparse(self.path).path
+            if path == "/status":
+                self._json({"text": status_text(robot, brain)})
+            elif path == "/pico.css":  # Pico liegt im Repo: Seiten sehen auch ohne Internet gut aus
                 with open(os.path.join(WEB, "pico.min.css"), "rb") as f:
-                    self.wfile.write(f.read())
-                return
-            if self.path == "/stop":  # Stopp-Knopf (auch per GET, z. B. als Lesezeichen)
+                    self._body(f.read(), "text/css")
+            elif path == "/stop":  # auch per GET, z. B. als Lesezeichen
                 self._stop()
-                return
-            if self.path == "/wake" and wake:  # wie das Wake-Word, für laute Umgebungen
-                wake()
-                self.send_response(303)
-                self.send_header("Location", "/")
-                self.end_headers()
-                return
-            if self.path == "/calibrate":  # Kalibrierung im laufenden Stream starten
+            elif path == "/wake":
+                if wake:
+                    wake()
+                self._back()
+            elif path == "/calibrate":  # Vorderkamera gegen LiDAR kalibrieren
                 if not CAL_STATUS["text"].startswith("Kalibrierung: noch"):
                     CAL_STATUS["text"] = "Kalibrierung startet"
                     threading.Thread(target=calibrate, args=(robot,), daemon=True).start()
-                self.send_response(303)
-                self.send_header("Location", "/")
-                self.end_headers()
-                return
-            if url.path == "/drive":
-                self.send_response(200)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.send_header("Cache-Control", "no-store")
-                self.end_headers()
-                self.wfile.write(drive_page(brain.follow_settings).encode())
-                return
-            if self.path in ("/teach", "/teach.jpg"):
-                if self.path == "/teach.jpg":  # das beim Seitenaufruf eingefrorene Bild
-                    body, kind = TEACH.get("jpg", b""), "image/jpeg"
-                else:  # Seite und Bild aus demselben eingefrorenen Moment
-                    if teach_snapshot(robot):
-                        body = teach_page().encode()
-                    else:
-                        from brain import VISION_OFF_MESSAGE
-                        message = VISION_OFF_MESSAGE if robot.vision_mode == "off" else "Kein Tischbild verfügbar."
-                        body = html("Anlernen", note(message), here="/teach").encode()
-                    kind = "text/html; charset=utf-8"
-                self.send_response(200)
-                self.send_header("Content-Type", kind)
-                self.end_headers()
-                self.wfile.write(body)
-                return
-            if self.path == "/map/reset":  # neue Karte, aktuelle Stelle wird (0, 0)
+                self._back()
+            elif path == "/map/reset":  # neue Karte, aktuelle Stelle wird (0, 0)
                 from slam import Slam
                 robot.slam = Slam()
-                self.send_response(303)
-                self.send_header("Location", "/")
-                self.end_headers()
-                return
-            stream = streams.get(self.path)
-            if stream is None:  # Übersichtsseite mit beiden Bildern
-                self._body(PAGE.encode(), "text/html; charset=utf-8")
-                return
+                self._back()
+            elif path == "/drive":
+                self._html(drive_page())
+            elif path == "/teach":
+                if teach_snapshot(robot):
+                    self._html(teach_page())
+                else:
+                    self._html(html("Anlernen", note("Kein Tischbild verfügbar.", warn=True), here="/teach"))
+            elif path == "/teach.jpg":  # das beim Seitenaufruf eingefrorene Bild
+                self._body(TEACH.get("jpg", b""), "image/jpeg")
+            elif path == "/greifen":
+                self._html(greifen_page())
+            elif path == "/greifen.jpg":
+                try:
+                    self._body(greifen_bild(robot), "image/jpeg")
+                except Exception as exc:
+                    self._json({"error": str(exc)}, 503)
+            elif path == "/greifen/status":
+                self._json(greifen_status(robot))
+            elif path in streams:
+                self._mjpeg(path)
+            else:
+                self._html(PAGE)
+
+        def _mjpeg(self, path):
             self.send_response(200)
             self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
             self.end_headers()
-            robot.table_watchers += self.path == "/table"
+            if path == "/table":
+                robot.table_watchers = getattr(robot, "table_watchers", 0) + 1
             try:
                 while True:
-                    self.wfile.write(stream.frame())
+                    self.wfile.write(streams[path].frame())
                     time.sleep(1 / STREAM_FPS)  # reicht zum Zuschauen und schont WLAN und CPU
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 pass  # Browser zu
             finally:
-                robot.table_watchers -= self.path == "/table"
+                if path == "/table":
+                    robot.table_watchers -= 1
 
         def _stop(self):
             """Stopp aus dem Browser: wie das gesprochene "stopp" - Räder aus, Auftrag abbrechen."""
             robot.drive(0, 0)
             if stop:
                 stop()
-            elif hasattr(robot, "cancel_arm_activity"):
+            else:
                 robot.cancel_arm_activity()
             log("Stopp aus dem Browser")
-            self.send_response(200)
-            self.send_header("Content-Type", "text/plain; charset=utf-8")
-            self.end_headers()
-            self.wfile.write("Gestoppt".encode())
-
-        def _restart(self):
-            if self.headers.get_content_type() != "application/json":
-                self._json({"error": "Neustart als JSON bestätigen."}, 415)
-                return
-            try:
-                body = self._json_object(64)
-                if set(body) != {"confirm"} or body["confirm"] is not True:
-                    raise ValueError("Neustart bestätigen.")
-            except ValueError as exc:
-                self._json({"error": str(exc)}, 400)
-                return
-            if restart is None:
-                self._json({"error": "Clanki läuft außerhalb des Systemdienstes."}, 503)
-                return
-
-            reason = None
-            with brain._control_lock:
-                if brain._restarting:
-                    reason = "Clanki startet bereits neu."
-                elif not cal.LOCK.acquire(blocking=False):
-                    reason = "Eine Einmessung oder Geräteabfrage läuft noch."
-                else:
-                    try:
-                        with DRIVE_CAL_LOCK:
-                            base = getattr(robot, "base", None)
-                            if ARMCAL["loose"]:
-                                reason = "Vor dem Neustart die Armmotoren festsetzen."
-                            elif (brain.state != "IDLE" or brain._dispatch_active or not brain.q.empty()
-                                  or brain.grip_pending or robot.busy() or robot.v or robot.w
-                                  or (base is not None and base.moving)
-                                  or robot.arm not in ("home", "unparked") or robot.holding is not None
-                                  or getattr(robot, "manual_grip", False)
-                                  or (getattr(robot, "_arm_lock", None) is not None and robot._arm_lock.locked())):
-                                reason = "Für den Neustart den Auftrag beenden, die Basis stoppen und den Greifer leeren."
-                            else:
-                                brain._restarting = True
-                    finally:
-                        cal.LOCK.release()
-            if reason:
-                self._json({"error": reason}, 409)
-                return
-            try:
-                self._json({"ok": True, "message": "Clanki startet neu."})
-            finally:
-                restart()
+            self._body("Gestoppt".encode(), "text/plain; charset=utf-8")
 
         def do_POST(self):
-            from urllib.parse import parse_qs, urlparse
             url = urlparse(self.path)
-            if url.path == "/restart":
-                self._restart()
+            size = int(self.headers.get("Content-Length", 0))
+            if size > 65536:
+                self._json({"error": "Anfrage zu groß."}, 413)
                 return
-            if brain._restarting and url.path != "/stop":
-                self._json({"error": "Clanki startet neu."}, 409)
-                return
-            if url.path == "/volume":
-                self._volume(post=True)
-                return
-            if url.path == "/arm/light":
-                self._arm_light(post=True)
-                return
-            if self.path == "/vision":
-                try:
-                    length = int(self.headers.get("Content-Length", 0))
-                    if not 1 <= length <= 16:
-                        raise ValueError("Ungültige Modusangabe.")
-                    robot.set_vision_mode(self.rfile.read(length).decode("ascii").strip())
-                except ValueError as e:
-                    self._json({"error": str(e)}, 400)
-                except SettingsWriteError as e:
-                    self._json({"error": str(e)}, 503)
-                except RuntimeError as e:
-                    self._json({"error": str(e)}, 409)
-                else:
-                    self._json(robot.vision_status())
-                return
-            if url.path == "/follow-settings":
-                try:
-                    size = int(self.headers.get("Content-Length", 0))
-                    if not 0 < size <= 1024:
-                        raise ValueError("Ungültige Länge der Einstellungen.")
-                    updates = json.loads(self.rfile.read(size))
-                    if not isinstance(updates, dict) or not updates:
-                        raise ValueError("Mindestens eine Einstellung angeben.")
-                    settings = brain.set_follow_settings(**updates)
-                except ValueError as exc:
-                    self._json({"error": str(exc)}, 400)
-                    return
-                except SettingsWriteError as exc:
-                    self._json({"error": str(exc)}, 503)
-                    return
-                except OSError:
-                    self._json({"error": "Die Einstellung gilt. Der Stoppbefehl konnte nicht gesendet werden."}, 503)
-                    return
-                self._json(settings)
-                return
-            if self.path in ("/armcal/preview", "/armcal/save", "/armcal/control", "/armcal/workspace"):
-                self._calibration(self.path, post=True)
-                return
-            if self.path == "/stop":
+            raw = self.rfile.read(size)
+            if url.path == "/stop":
                 self._stop()
-                return
-            if url.path == "/drive":
+            elif url.path == "/drive":
                 try:
                     q = {k: float(v[0]) for k, v in parse_qs(url.query).items()}
-                    if "forward" in q or "turn" in q:  # Steuerkreuz: Tempo bei jedem neuen Fahrimpuls lesen
-                        forward, turn = q.get("forward", 0), q.get("turn", 0)
-                        if forward not in (-1, 0, 1) or turn not in (-1, 0, 1):
-                            raise ValueError("Ungültige Fahrtrichtung.")
-                        speed = brain.follow_settings["speed"]
-                        v, w = forward * speed, turn * speed * 4
-                    else:  # direkte Angabe in m/s und rad/s für bestehende Aufrufer
-                        v, w = q.get("v", 0.0), q.get("w", 0.0)
-                        if not math.isfinite(v) or not math.isfinite(w):
-                            raise ValueError("Ungültiges Tempo.")
+                    forward, turn = q.get("forward", 0), q.get("turn", 0)
+                    if forward not in (-1, 0, 1) or turn not in (-1, 0, 1):
+                        raise ValueError("Ungültige Fahrtrichtung.")
                 except ValueError as exc:
                     self._json({"error": str(exc)}, 400)
                     return
+                speed = brain.follow_settings["speed"]
+                v, w = forward * speed, turn * speed * 4
                 if manual_drive is not None:
                     if manual_drive(v, w) is False:
                         self._json({"error": "Fahrt derzeit gesperrt."}, 409)
@@ -3156,23 +1760,22 @@ def serve(robot, port, wake=None, stop=None, command=None, abort=None, brain=Non
                     robot.drive(v, w)
                 self.send_response(204)
                 self.end_headers()
-                return
-            if self.path == "/cmd" and command:  # Auftrag per Knopf, wie getippt (bring <werkzeug>, come, …)
-                line = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
-                answer = command(line)
-                self.send_response(200)
-                self.send_header("Content-Type", "text/plain; charset=utf-8")
-                self.end_headers()
-                self.wfile.write(str(answer).encode())
-                return
-            form = {k: v[0] for k, v in parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode()).items()}
-            msg = teach_save(robot, form) if self.path == "/teach" else "?"
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.end_headers()
-            self.wfile.write(html("Anlernen", f"""<h2>Werkzeuge anlernen</h2>{note(msg)}
-<div class=actions><a role=button href="/teach">Nochmal</a>
-<a role=button class="secondary outline" href="/">Zum Stream</a></div>""", here="/teach").encode())
+            elif url.path == "/cmd" and command:  # Auftrag per Knopf, wie getippt (bring <werkzeug>, come, …)
+                self._body(str(command(raw.decode())).encode(), "text/plain; charset=utf-8")
+            elif url.path == "/teach":
+                form = {k: v[0] for k, v in parse_qs(raw.decode()).items()}
+                self._html(html("Anlernen", f"""<h2>Werkzeuge anlernen</h2>{note(teach_save(robot, form))}
+<div class=actions><a role=button href="/teach">Nochmal</a></div>""", here="/teach"))
+            elif url.path == "/greifen":
+                try:
+                    data = json.loads(raw or b"{}")
+                    with greifen_lock:
+                        GREIFEN["msg"] = greifen_aktion(robot, brain, data.get("action"), data)
+                except Exception as exc:  # jede Meldung gehört auf die Seite, nicht in einen 500er
+                    GREIFEN["msg"] = f"Fehler: {exc}"
+                self._json(greifen_status(robot))
+            else:
+                self._json({"error": "Unbekannt."}, 404)
 
         def log_message(self, *args):
             pass
@@ -3180,41 +1783,16 @@ def serve(robot, port, wake=None, stop=None, command=None, abort=None, brain=Non
     class DualStack(ThreadingHTTPServer):
         address_family = socket.AF_INET6  # "::" nimmt unter Linux IPv6 und IPv4; NetBird-Namen lösen auch auf IPv6 auf
 
-    server = DualStack((host, port), Stream)
+    greifen_lock = threading.Lock()  # Schritte der Seite Greifen nacheinander, auch bei Doppelklick
+    server = DualStack((host, port), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
-    def refresh_tools():
+    def refresh_tools():  # Werkzeugerkennung für die Tischansicht, nur solange jemand zuschaut
         while server.fileno() >= 0:
-            if getattr(robot, "vision_mode", "auto") == "on" and (
-                    robot.table_watchers > 0 or time.monotonic() - table_requested_at < TABLE_VIEW_TIMEOUT):
+            if getattr(robot, "table_watchers", 0) > 0 and getattr(robot, "vision_mode", "auto") != "off":
                 robot.tools(max_age=TABLE_REFRESH)
             time.sleep(TABLE_REFRESH)
     threading.Thread(target=refresh_tools, daemon=True).start()
-
-    def refresh_gripper():
-        from arm_workspace import elbow_position
-
-        nonlocal gripper_sample
-        while server.fileno() >= 0:
-            if not gripper_requested.wait(timeout=LIVE_GRIPPER_VIEW_TIMEOUT):
-                continue
-            now = time.monotonic()
-            if now - gripper_requested_at > LIVE_GRIPPER_VIEW_TIMEOUT:
-                gripper_requested.clear()
-                continue
-            arm = getattr(robot, "arm_dev", None)
-            if arm is not None:
-                # Die Hintergrundmessung belegt weder den Kalibrierlock noch den Bewegungslock.
-                # Während eines Armablaufs nur vorhandene Rückmeldungen nutzen. Auch Handführung ist messbar.
-                idle = not (robot._arm_lock.locked() or getattr(robot, "_arm_jobs", 0) or ARMCAL.get("auto")
-                            or ARMCAL.get("teach_running") or ARMCAL.get("control_running") or ARMTEST["running"])
-                sample = arm.live_position(LIVE_GRIPPER_INTERVAL, refresh=idle)
-                if sample is not None:
-                    stamp, position = sample
-                    gripper_sample = (arm, stamp, {"xyz_mm": position, "elbow_mm": elbow_position(position)})
-            time.sleep(max(0.0, now + LIVE_GRIPPER_INTERVAL - time.monotonic()))
-
-    threading.Thread(target=refresh_gripper, daemon=True).start()
     log(f"Stream: http://<pi>:{server.server_port}/")
     return server
 
@@ -3441,12 +2019,6 @@ elif __name__ == "__main__":
     from roarm import HandoverMotion
     RealRobot._follow_hand(follow, (300, 0, 100), HandoverMotion())
     assert len(moves) >= 1 and all(m[0] > 330 for m in moves) and abs(moves[-1][0] - 380) < 25, moves
-    # Greifbefehl: seitlicher Versatz steht immer quer zur Armrichtung (geradeaus -> y, zur Seite -> x)
-    side, GRIP_SIDE[0] = GRIP_SIDE[0], 10.0
-    assert all(abs(a - b) < 1e-6 for a, b in zip(pick_mm(0.3, 0.0), (300 + PICK_OFFSET[0], 10 + PICK_OFFSET[1])))
-    gx, gy = pick_mm(0.0, -0.3)  # Arm zeigt nach rechts: "links davon" ist +x
-    assert abs(gx - (10 + PICK_OFFSET[0])) < 1e-6 and abs(gy - (-300 + PICK_OFFSET[1])) < 1e-6, (gx, gy)
-    GRIP_SIDE[0] = side
     # Kalibrierung: 100°-Kamera, 4° verdreht, Person 1 m hoch im Bild bei Abstand 1/0,5 = 2 m -> Faktor 1,0
     samples = [(x, 0.5, math.radians(x * 50 + 4), 2.0) for x in (-0.9, -0.6, -0.2, 0.1, 0.4, 0.7, 0.8, 0.95)]
     hfov, offset, k = fit_front(samples)

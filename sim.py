@@ -12,7 +12,6 @@ import textwrap
 
 import pygame
 
-from alignment import axis_error
 from brain import Brain
 from emote_audio import EmoteAudio
 from face_display import FacePlayer
@@ -21,7 +20,7 @@ from robot import TOOLS, FakeRobot
 S = 100  # Pixel pro Meter
 KEYS = (
     "Folgen: A alle  F Kappe  G rote Haare  M Merkmal  C komm her",
-    "1-6 holen  Shift+1-6 Werkzeug drehen  Shift+A ausrichten  H loslassen  R Tisch neu",
+    "1-6 holen  Shift+1-6 Werkzeug drehen (über 45° schräg greift er nicht)  H loslassen  R Tisch neu",
     "Pfeile fahren/drehen  L Licht  B Fistbump  S Stopp  Leertaste reden",
 )
 
@@ -52,7 +51,7 @@ def run(audio):
     cam = {}
     frame = None
     if "--cam" in sys.argv or "--image" in sys.argv:
-        robot.observe_table({}, {})
+        robot.observe_table({})
         threading.Thread(target=watch_table, args=(cam,), daemon=True).start()
 
     pygame.display.init()
@@ -72,8 +71,8 @@ def run(audio):
         dt = clock.tick(30) / 1000
         snapshot = cam.pop("latest", None)
         if snapshot is not None:
-            frame, centers, poses = snapshot
-            robot.observe_table(centers, poses)
+            frame, centers = snapshot
+            robot.observe_table(centers)
         for e in pygame.event.get():
             if e.type == pygame.QUIT:
                 return
@@ -93,8 +92,6 @@ def run(audio):
                         robot.rotate_tool(TOOLS[e.key - pygame.K_1], math.radians(30))
                 elif k and k in "123456":
                     say(brain.bring(TOOLS[int(k) - 1]))
-                elif k == "a" and e.mod & pygame.KMOD_SHIFT:
-                    say(brain.align_all())
                 elif k == "c":
                     say(brain.come())
                 elif k == "a":
@@ -186,66 +183,25 @@ def run(audio):
 
 
 def draw_table(screen, font, area, robot):
+    """Tisch von oben, Arm-Basis unten Mitte, +x nach vorn, +y nach links. Grau = Armrichtung,
+    rot = zu schräg zum Greifen."""
     pygame.draw.rect(screen, (60, 50, 40), area)
-    poses = robot.tool_poses()
-    active = robot.active_nudge
     scale = area.height / 0.40  # Pixel pro Meter
     origin = (area.centerx, area.bottom - 8)
-    heading = 0.0
-    center = (0.0, 0.0)
-    if active:
-        name, nudge = active
-        # Vergrößerte Ansicht aus Greiferrichtung: +y ist links, +x zeigt nach vorn.
-        heading = nudge.bearing
-        center = nudge.anchor
-        scale = (area.height - 56) / (1.35 * nudge.pose.length)
-        offset = round(0.45 * nudge.radius * scale)
-        direction = 1 if math.cos(nudge.start_angle - heading) >= 0 else -1
-        origin = (area.centerx + offset, area.centery + direction * offset)
-
-    def px(x, y):
-        dx, dy = x - center[0], y - center[1]
-        forward = dx * math.cos(heading) + dy * math.sin(heading)
-        left = -dx * math.sin(heading) + dy * math.cos(heading)
-        return round(origin[0] - scale * left), round(origin[1] - scale * forward)
-
-    if not active:
-        pygame.draw.circle(screen, (150, 150, 150), origin, 6)
-
-    for tool, pose in poses.items():
-        if active and tool != name:
-            continue
-        radial = math.atan2(pose.y, pose.x)
-        dx, dy = math.cos(radial) * pose.length * 0.65, math.sin(radial) * pose.length * 0.65
-        guides = area.inflate(0, -2 * (font.get_height() + 6)) if active else area
-        axis = guides.clipline(px(pose.x - dx, pose.y - dy), px(pose.x + dx, pose.y + dy))
-        if axis:
-            pygame.draw.line(screen, (165, 165, 165), *axis, 2)
-        half_span = (pose.length - pose.width) / 2
-        dx, dy = math.cos(pose.angle) * half_span, math.sin(pose.angle) * half_span
-        tips = (px(pose.x - dx, pose.y - dy), px(pose.x + dx, pose.y + dy))
-        width = max(3, round(pose.width * scale))
-        tool_color = (218, 147, 78)
-        pygame.draw.line(screen, tool_color, *tips, width)
-        for tip in tips:
-            pygame.draw.circle(screen, tool_color, tip, width // 2)
-        if not active:
-            x, y = px(pose.x, pose.y)
-            screen.blit(font.render(str(TOOLS.index(tool) + 1), True, (255, 255, 255)), (x + 5, y - 16))
-
-    if active:
-        degrees = abs(math.degrees(axis_error(poses[name])))
-        label = f"{name} {degrees:.1f}° · Sollachse grau"
-        screen.blit(font.render(label, True, (220, 220, 220)), (area.left + 5, area.top + 3))
-        path = [px(*nudge.contact(i / 16)) for i in range(17)]
-        pygame.draw.lines(screen, (171, 151, 106), False, path, 2)
-        left_jaw, right_jaw = (255, 219, 104), (94, 210, 216)
-        pygame.draw.circle(screen, right_jaw, px(*nudge.pivot), 5)
-        pygame.draw.circle(screen, left_jaw, px(*nudge.contact(robot.nudge_fraction)), 5)
-        left_label = font.render("Backe links", True, left_jaw)
-        right_label = font.render("Anschlag rechts", True, right_jaw)
-        screen.blit(left_label, left_label.get_rect(bottomleft=(area.left + 5, area.bottom - 3)))
-        screen.blit(right_label, right_label.get_rect(bottomright=(area.right - 5, area.bottom - 3)))
+    px = lambda x, y: (round(origin[0] - scale * y), round(origin[1] - scale * x))
+    pygame.draw.circle(screen, (150, 150, 150), origin, 6)
+    for tool, (x, y) in robot.tools().items():
+        shape = robot._tool_shapes.get(tool) if not robot.camera_table else None
+        if shape:
+            angle, length, width = shape
+            dx, dy = math.cos(angle) * length / 2, math.sin(angle) * length / 2
+            color = (220, 80, 60) if robot.grasp_problem(tool) else (218, 147, 78)
+            pygame.draw.line(screen, color, px(x - dx, y - dy), px(x + dx, y + dy), max(3, round(width * scale)))
+        else:
+            pygame.draw.circle(screen, (218, 147, 78), px(x, y), 5)
+        pygame.draw.line(screen, (120, 120, 120), origin, px(x, y), 1)
+        tx, ty = px(x, y)
+        screen.blit(font.render(str(TOOLS.index(tool) + 1), True, (255, 255, 255)), (tx + 5, ty - 16))
 
 
 def watch_table(cam):
@@ -253,7 +209,7 @@ def watch_table(cam):
     import vision
     v, grab = vision.Vision(("table",)), vision.open_source(sys.argv)
     while True:
-        frame = v.rectify_table(grab())
+        frame = grab()
         dets = [d for d in v.detect(frame) if d["name"] in TOOLS]
         if v.H is not None:
             centers = v.tools(dets)
@@ -262,7 +218,7 @@ def watch_table(cam):
             centers = {d["name"]: (0.12 + 0.23 * (1 - d["center"][1] / h), 0.15 - 0.3 * d["center"][0] / w)
                        for d in dets}
         vision.draw(frame, dets, v)
-        cam["latest"] = frame, centers, v.tool_poses(dets)
+        cam["latest"] = frame, centers
 
 
 if __name__ == "__main__":

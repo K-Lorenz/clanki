@@ -12,9 +12,7 @@ import sys
 import threading
 import time
 from contextlib import ExitStack
-from pathlib import Path
 
-from alignment import DEFAULT_TOLERANCE_DEG
 from brain import Brain
 from emote_audio import EmoteAudio
 from hotspot import HotspotMonitor
@@ -25,7 +23,7 @@ from runtime_settings import RuntimeSettings, settings_path
 TICK = 0.05  # s; 20 Hz Regeltakt
 
 
-COMMANDS = ("bring NAME [Grad] | check-tool NAME [Grad] | align-all [Grad] | come | "
+COMMANDS = ("bring NAME | come | "
             "follow [person|white_cap|red_hair] | folge mir | "
             "turn left|right [Grad] | move forward|backward [Meter] | light on|off | "
             "grip | open | fistbump | armstatus | release | stop | see | quit")
@@ -37,15 +35,8 @@ def command(brain, line):
     cmd, args = (parts[0], parts[1:]) if parts else ("", [])
     if cmd.casefold() == "folge" and [arg.casefold() for arg in args] == ["mir"]:
         return brain.follow()
-    if cmd in ("bring", "check-tool"):
-        if 1 <= len(args) <= 2:
-            action = brain.bring if cmd == "bring" else brain.check_tool
-            return action(*args)
-        return f"Aufruf: {cmd} NAME [Grad]"
-    if cmd == "align-all":
-        if len(args) <= 1:
-            return brain.align_all(*args)
-        return "Aufruf: align-all [Grad]"
+    if cmd == "bring":
+        return brain.bring(*args) if len(args) == 1 else "Aufruf: bring NAME"
     if cmd == "light":
         if args not in (["on"], ["off"]):
             return "Aufruf: light on|off"
@@ -71,9 +62,7 @@ def command(brain, line):
     }
     if cmd in actions:
         return actions[cmd]()
-    return (f"Befehle: {COMMANDS}\n"
-            f"Werkzeugtoleranz in Grad (0 bis 90, Standard {DEFAULT_TOLERANCE_DEG:g}). "
-            f"Werkzeuge: {', '.join(TOOLS)}")
+    return f"Befehle: {COMMANDS}\nWerkzeuge: {', '.join(TOOLS)}"
 
 
 def main():
@@ -111,14 +100,6 @@ def main():
         run(stack, simulation, want_voice, audio, face, screen, hotspot)
 
 
-def under_clanki_service():
-    try:
-        groups = Path("/proc/self/cgroup").read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return False
-    return any(group.rsplit(":", 1)[-1].endswith("/clanki.service") for group in groups)
-
-
 def run(stack, simulation, want_voice, audio, face, screen, hotspot):
     preferences = None if simulation else RuntimeSettings(settings_path())
     robot = FakeRobot() if simulation else RealRobot(preferences=preferences)
@@ -151,7 +132,7 @@ def run(stack, simulation, want_voice, audio, face, screen, hotspot):
         serve(robot, port, wake=voice.wake if voice else None, stop=brain.stop,
               command=lambda line: command(brain, line),
               manual_drive=brain.drive_manually,
-              brain=brain, restart=stopping.set if not simulation and under_clanki_service() else None)
+              brain=brain)
     device = "Simulation" if simulation else f"LiDAR: Modell {robot.lidar.info['model']}, {robot.lidar.health}"
     print(f"{device}. Tippe 'help'.", flush=True)
 

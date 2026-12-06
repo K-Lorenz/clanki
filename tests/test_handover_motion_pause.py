@@ -1,17 +1,14 @@
 import json
-import tempfile
 import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from arm_workspace import MotionDenied, Workspace, _joint_bounds
 from brain import Brain
 from real_robot import FollowFrame, PERSON_STALE, RealRobot
-from roarm import CARTESIAN_PARK, FakeSerial, GRIP_HALF, REST, RoArm
+from roarm import FakeSerial, GRIP_HALF, MotionDenied, REST, RoArm
 from robot import FakeRobot
 from vision import PersonTrack
 
@@ -25,7 +22,7 @@ class ReportingSerial(FakeSerial):
         count = super().write(data)
         if command["T"] == 105:
             feedback = dict(T=1051, x=self.pos[0], y=self.pos[1], z=self.pos[2], t=self.t)
-            joints = self.joints if hasattr(self, "joints") else [lo for lo, _ in _joint_bounds(self.pos, 0)]
+            joints = self.joints if hasattr(self, "joints") else [0.0, 0.0, 0.0]
             feedback.update(zip(("b", "s", "e"), joints))
             self.buf = json.dumps(feedback).encode() + b"\n"
         return count
@@ -41,9 +38,7 @@ class HandoverPauseTests(unittest.TestCase):
         robot._arm_job = Mock()  # Einzelne Jobs kontrolliert starten, wie beim Warten auf den Arm-Lock.
         self.ready = True
         robot._recipient_ready = lambda mode: mode is robot._follow_mode and self.ready
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        robot.arm_dev = RoArm("memory", serial_cls=ReportingSerial, calibration_path=Path(folder.name) / "missing.json")
+        robot.arm_dev = RoArm("memory", serial_cls=ReportingSerial)
         self.device = robot.arm_dev
 
     def pending_release(self):
@@ -67,9 +62,16 @@ class HandoverPauseTests(unittest.TestCase):
         self.assertTrue(any(c["T"] == 104 for c in self.device.s.sent))
         self.assertFalse(any(c["T"] == 106 for c in self.device.s.sent))
 
-    def test_departure_or_pause_during_last_workspace_check_blocks_open(self):
-        zone = {"name": "Halter", "points_mm": [[200, 200, 100], [240, 240, 150]]}
-        self.device.set_workspace(Workspace.from_record({"arm_workspace": {"zones": [zone]}}))
+    def before_send(self, hook):
+        """Zwischen der letzten Prüfung des Auftrags und dem Schreiben an den Arm eingreifen."""
+        send = self.device.send
+
+        def checked_send(**cmd):
+            hook()
+            return send(**cmd)
+        return patch.object(self.device, "send", side_effect=checked_send)
+
+    def test_departure_or_pause_before_the_open_write_blocks_open(self):
         for action in ("leave", "pause", "new_recipient"):
             with self.subTest(action=action):
                 self.ready = True
@@ -81,19 +83,17 @@ class HandoverPauseTests(unittest.TestCase):
                         self.robot.pause_handover()
                     else:
                         self.robot.set_follow_appearance("person", lock_target=True)
-                with patch.object(self.device, "_start_pose", side_effect=before_write):
+                with self.before_send(before_write):
                     withdrawal(self.device)
                 self.assertEqual(self.device.s.sent, [])
                 self.assertFalse(self.robot.handover_opened())
                 self.assertEqual(self.robot.holding, "pliers")
 
-    def test_offset_at_final_workspace_check_revokes_open_with_live_brain(self):
+    def test_offset_before_the_open_write_revokes_open_with_live_brain(self):
         r = self.robot
         del r._recipient_ready
         r.vision_brain = Brain(r)
         r.scan = lambda: [(0.0, 1.0)]
-        zone = {"name": "Halter", "points_mm": [[200, 200, 100], [240, 240, 150]]}
-        self.device.set_workspace(Workspace.from_record({"arm_workspace": {"zones": [zone]}}))
         frame = FollowFrame(r._follow_mode, time.monotonic(), (0.0, .6), False, .1)
         r._follow_frame = frame
         withdrawal = self.pending_release()
@@ -101,7 +101,7 @@ class HandoverPauseTests(unittest.TestCase):
         def move_out_of_center():
             r._follow_frame = frame._replace(stamp=time.monotonic(), image_offset=.3)
 
-        with patch.object(self.device, "_start_pose", side_effect=move_out_of_center):
+        with self.before_send(move_out_of_center):
             withdrawal(self.device)
 
         self.assertEqual(self.device.s.sent, [])
@@ -227,14 +227,6 @@ class HandoverPauseTests(unittest.TestCase):
             withdrawal(self.device)
         self.assertTrue(self.robot.handover_opened())
         self.assertNotEqual(self.robot.arm, "home")
-
-    def test_scoped_release_with_workspace_uses_measured_cartesian_park(self):
-        zone = {"name": "Schrank", "points_mm": [[-490, 345, -450], [-425, 412, -300]]}
-        self.device.set_workspace(Workspace.from_record({"arm_workspace": {"zones": [zone]}}))
-        self.pending_release()(self.device)
-        self.assertEqual(self.device.position(), CARTESIAN_PARK)
-        self.assertEqual((self.robot.arm, self.robot.handover_opened()), ("home", True))
-        self.assertFalse(any(c["T"] == 102 for c in self.device.s.sent))
 
     def test_simulated_open_belongs_to_exactly_one_selection(self):
         robot = FakeRobot()

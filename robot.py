@@ -7,7 +7,6 @@ import math
 import time
 from typing import Protocol
 
-from alignment import Nudge, ToolPose
 
 TOOLS = ["screwdriver", "wrench", "t_wrench", "ratchet", "pump_pliers", "pliers"]
 DETECTION_FPS_DEFAULT = 3  # Kalibrierknopf: Auswertungen der Vorderkamera pro Sekunde
@@ -23,7 +22,6 @@ SIM_LAYOUT = {
     "pump_pliers": (0.17,  0.105, 0.101, 0.024),
     "pliers":      (0.29,  0.105, 0.092, 0.020),
 }
-SIM_NUDGE_SECONDS = 1.2  # Dauer eines Kontakthubs in der Animation
 
 
 def valid_scan(scan):
@@ -54,12 +52,10 @@ class Robot(Protocol):
     def follow_search_ready(self) -> bool: ...  # frisches Kamerabild, Ziel fehlt eindeutig
     def follow_ambiguous(self) -> bool: ...  # aktueller Treffer lässt sich nicht eindeutig zuordnen
     def tools(self, max_age: float = 0) -> dict[str, tuple[float, float]]: ...  # Tischkamera: name -> (x, y) in Arm-Koordinaten; max_age: so alt (s) darf ein gemerktes Ergebnis sein
-    def tool_poses(self) -> dict[str, ToolPose]: ...  # neue Beobachtung für den nächsten Stoß/Griff
-    def arm_nudge(self, name: str, nudge: Nudge) -> bool: ...  # angenommen, Abschluss über busy()
-    def cancel_nudge(self) -> None: ...
+    def grasp_problem(self, name: str) -> str | None: ...  # "skew" (zu schräg), "wide" (zu breit) oder None
     def set_arm_light(self, enabled: bool) -> None: ...
     def arm_light_state(self) -> dict[str, bool | None]: ...  # verfügbar und zuletzt gesendeter Schaltzustand
-    def arm_pick(self, name: str, x: float, y: float) -> bool | None: ...  # False bei veralteter Greiffreigabe
+    def arm_pick(self, name: str, x: float, y: float) -> bool | None: ...  # False: Arm belegt / nicht eingemessen
     def arm_handover(self) -> bool | None: ...  # False, wenn das Angebot nicht starten konnte
     def pause_handover(self) -> None: ...  # weitere Angebote und noch ausstehendes Öffnen widerrufen
     def handover_opened(self) -> bool: ...  # Öffnungsbefehl für genau diesen Empfänger übertragen
@@ -100,10 +96,8 @@ class FakeRobot:
         self._recipient_acquired = False
         self._released_to_recipient = False
         self.obstacles = [(4.0, 2.5, 0.4)]  # (x, y, radius)
-        self.active_nudge = None
-        self.nudge_fraction = 0.0
         self.reset_tools()
-        self.arm = "home"  # home | aligning | holding | handover
+        self.arm = "home"  # home | holding | handover
         self.holding = None
         self._busy_until = 0.0
         self.manual_grip = False
@@ -174,11 +168,11 @@ class FakeRobot:
     def tools(self, max_age=0):
         return dict(self.on_table)
 
-    def tool_poses(self):
-        if self.camera_table:
-            return {name: pose for name, pose in self._camera_poses.items() if name in self.on_table}
-        return {name: ToolPose(x, y, *self._tool_shapes[name]) for name, (x, y) in self.on_table.items()
-                if name in self._tool_shapes}
+    def grasp_problem(self, name):
+        import greifen
+        if self.camera_table or name not in self.on_table or name not in self._tool_shapes:
+            return None
+        return "skew" if greifen.schraeg_deg(*self.on_table[name], self._tool_shapes[name][0]) > greifen.MAX_SCHRAEG else None
 
     def set_arm_light(self, enabled: bool) -> None:
         if not isinstance(enabled, bool):
@@ -194,25 +188,6 @@ class FakeRobot:
         self.on_table.pop(name, None)
         self.holding, self.arm = name, "holding"
         self._hold(2.5)
-
-    def arm_nudge(self, name, nudge):
-        if (self.camera_table or self.manual_grip or self.holding is not None or self.busy()
-                or self.arm != "home" or name not in self.tool_poses()):
-            return False
-        self.active_nudge = (name, nudge)
-        self.nudge_fraction = 0.0
-        self.arm = "aligning"
-        self._hold(SIM_NUDGE_SECONDS)
-        self._nudge_end = self._busy_until
-        return True
-
-    def cancel_nudge(self):
-        if self.active_nudge is not None:
-            if self.arm == "aligning":
-                self._advance_nudge()
-                self.arm = "home"
-            self.active_nudge = None
-            self._busy_until = self.clock()
 
     def arm_handover(self):
         if self.holding is None or self.handover_opened():
@@ -299,7 +274,6 @@ class FakeRobot:
             self.arm = "home"
 
     def busy(self):
-        self._advance_nudge()
         return self.clock() < self._busy_until
 
     # --- Simulation ---
@@ -308,9 +282,7 @@ class FakeRobot:
         self.on_table = {}
         self._tool_shapes = {}
         for name, (x, y, length, width) in SIM_LAYOUT.items():
-            angle = math.atan2(y, x)
-            if name == "ratchet":
-                angle += math.pi / 2
+            angle = math.atan2(y, x)  # radial zur Arm-Basis, wie man sie hinlegen soll
             self.on_table[name] = (x, y)
             self._tool_shapes[name] = (angle, length, width)
 
@@ -320,30 +292,15 @@ class FakeRobot:
         angle, length, width = self._tool_shapes[name]
         self._tool_shapes[name] = ((angle + delta) % math.pi, length, width)
 
-    def observe_table(self, centers, poses):
-        """Kamera-Snapshot für die Simulation. Nur gemessene Achsen sind greifbar."""
+    def observe_table(self, centers):
+        """Kamera-Snapshot für die Simulation."""
         self.camera_table = True
         self.on_table = dict(centers)
-        self._camera_poses = dict(poses)
-
-    def _advance_nudge(self):
-        if self.active_nudge is None or self.arm != "aligning" or self.manual_grip or self.holding is not None:
-            return
-        name, nudge = self.active_nudge
-        remaining = self._nudge_end - self.clock()
-        self.nudge_fraction = max(0.0, min(1.0, 1.0 - remaining / SIM_NUDGE_SECONDS))
-        pose = nudge.pose_at(self.nudge_fraction)
-        self.on_table[name] = (pose.x, pose.y)
-        self._tool_shapes[name] = (pose.angle, pose.length, pose.width)
-        if self.nudge_fraction == 1.0:
-            self.active_nudge = None
-            self.arm = "home"
 
     def _hold(self, s):
         self._busy_until = self.clock() + s
 
     def step(self, dt):
-        self._advance_nudge()
         nx = self.x + self.v * math.cos(self.th) * dt
         ny = self.y + self.v * math.sin(self.th) * dt
         r = self.RADIUS

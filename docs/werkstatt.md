@@ -7,10 +7,10 @@
 | Ablaufsteuerung prüfen | `uv run brain.py` |
 | Am Rechner simulieren | `uv run sim.py`. `1`–`6` wählen ein Werkzeug, `C` ruft Clanki, `H` übernimmt das Werkzeug, `S` stoppt den Ablauf. |
 | Sprache in der Simulation testen | `uv run sim.py --voice`. „Hey Clanki“ oder Leertaste. Die [ElevenLabs-Einrichtung](../README.md#elevenlabs-agent-einrichten) steht im README. |
-| Auf dem Pi mit Textbefehlen starten | `uv run run.py`. Befehle sind u. a. `bring ratchet`, `come`, `follow`, `check-tool ratchet`, `release`, `see`, `stop`, `quit`. |
-| Pi mit Sprache und Livebild starten | `CLANKI_TABLE_CAM=0 uv run run.py --voice --http 8080 --full`. Die Live-Ansicht und Kalibrierung öffnen sich unter `http://<pi>:8080`. |
+| Auf dem Pi mit Textbefehlen starten | `uv run run.py`. Befehle sind u. a. `bring ratchet`, `come`, `follow`, `release`, `see`, `stop`, `quit`. |
+| Pi mit Sprache und Livebild starten | `CLANKI_TABLE_CAM=0 uv run run.py --voice --http 8080 --full`. Live-Ansicht, Steuern, Anlernen und Greifen-Einmessung unter `http://<pi>:8080`. |
 
-Die [Pi-Einrichtung](../README.md#auf-dem-raspberry-pi-5--ai-hat) und [Kamera-Kalibrierung](../README.md#vision) stehen im README. Die Kamera am Tisch liefert Werkzeugpositionen für den Arm nach Kalibrierung der vier Tischmarken. Für Greifaufträge benötigt Clanki die eingemessene Tischkamera.
+Die [Pi-Einrichtung](../README.md#auf-dem-raspberry-pi-5--ai-hat) und die [Greifen-Einmessung](../README.md#greifen-einmessen-seite-greifen) stehen im README. Für Greifaufträge benötigt Clanki die eingemessene Tischkamera.
 
 [`real_robot.py`](../real_robot.py) nutzt LiDAR, Kameras, Fahrbasis und Greifarm. Die Tischplatte ist fest. Der weiter unten dokumentierte Hub ist ein separater Werkstattentwurf. `stop` setzt den Fahr-Sollwert auf null und beendet den laufenden Auftrag. [`robot.py`](../robot.py) beschreibt die gemeinsame Schnittstelle für den Pi und die Simulation.
 

@@ -1,25 +1,17 @@
-import tempfile
 import threading
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 
-from arm_workspace import MotionDenied, Workspace
-from roarm import FakeSerial, RoArm
+from roarm import FakeSerial, MotionDenied, RoArm
 
 
 class ArmLightDriverTests(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.arm = RoArm("memory", serial_cls=FakeSerial, calibration_path=Path(folder.name) / "calib.json")
+        self.arm = RoArm("memory", serial_cls=FakeSerial)
 
-    def test_on_and_off_preserve_feedback_while_joints_are_loose_inside_zone(self):
+    def test_on_and_off_preserve_feedback_while_joints_are_loose(self):
         arm = self.arm
         self.assertIsNone(arm.arm_light_enabled)
-        arm.set_workspace(Workspace.from_record({"arm_workspace": {"zones": [
-            {"name": "Kamera", "points_mm": [[200, -30, 180], [300, 30, 280]]}
-        ]}}))
         arm.torque(False)
         pose = arm.position()
         self.assertIsNotNone(pose)

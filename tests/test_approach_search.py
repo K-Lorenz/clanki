@@ -253,23 +253,6 @@ class ApproachSearchTest(unittest.TestCase):
                 self.assertEqual(self.brain.cmd, (0, 0))
                 self.assertEqual(self.brain.state, "DRIVE")
 
-    def test_unloaded_home_arm_reapproaches_same_recipient_without_rebinding(self):
-        self.person_at(0, .65)
-        self.start("bring")
-        self.assertEqual(self.brain.state, "PICK")
-        self.person_at(0, 1.25)
-        with patch.object(self.robot, "set_follow_appearance", wraps=self.robot.set_follow_appearance) as selector:
-            self.brain.tick(.05)
-            self.brain.tick(.05)
-            self.assertEqual(self.brain.state, "DRIVE")
-            self.assertGreater(self.robot.v, 0)
-            self.assertIsNone(self.robot.holding)
-            self.person_at(0, .65)
-            self.brain.tick(.05)
-            self.assertEqual(self.brain.state, "PICK")
-            self.assertEqual(self.brain.cmd, (0, 0))
-            selector.assert_not_called()
-
     def test_intermediate_stops_and_reaching_the_waypoint_do_not_announce_arrival(self):
         said = []
         self.brain.say = said.append

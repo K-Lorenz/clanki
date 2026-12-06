@@ -1,12 +1,10 @@
 """Vision: Vorderkamera = Person (Hailo-8 auf dem Pi, sonst YOLOE), Tischkamera = Werkzeuge (table.py: OpenCV + DINOv2).
 
   uv run vision.py [--front | --table] [--cam N|pi0|pi1|URL | --image bild.jpg]   Live-Ansicht mit Overlay
-  uv run vision.py calib [--cam N]                Tisch kalibrieren (4 Marken anklicken)
   uv run vision.py teach bild1.jpg bild2.jpg …    Werkzeuge anlernen (ins Werkzeug klicken)
   uv run vision.py test                           Selbsttest der Geometrie
 """
 import contextlib
-import json
 import math
 import os
 import sys
@@ -17,9 +15,7 @@ from itertools import combinations
 import cv2
 import numpy as np
 
-from alignment import ToolPose
 from robot import TOOLS
-from table_calibration import CORNER_NAMES, TABLE_MARKS, TableCalibration, draft_from_record, record_from_draft
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CALIB = os.path.join(HERE, "calib.json")
@@ -344,15 +340,10 @@ class Vision:
             self.tool_finder = None
 
     def reload_calib(self):
-        self.table_calibration = TableCalibration.from_record(_calibration_record())
-        self.H, self.roi = self.table_calibration.H, self.table_calibration.roi
-
-    def rectify_table(self, frame):
-        """Tischbild vor Erkennung und Anzeige genau einmal entzerren."""
-        return self.table_calibration.rectify(frame)
-
-    def table_point(self, corrected_xy, height_m=0.0):
-        return self.table_calibration.table_point(corrected_xy, height_m)
+        """H = Tischbild-Pixel -> Arm-Koordinaten in m (Einmessung aus greifen.py). Die Ablagezone sucht
+        table.segment selbst (helle Fläche)."""
+        import greifen
+        self.H, self.roi = greifen.Einmessung.laden(CALIB).H_m(), None
 
     def detect(self, frame, person_conf=PERSON_CONF):
         """-> [{name, conf, box, center, angle, poly}] in Pixeln. angle = Längsachse in rad."""
@@ -389,29 +380,11 @@ class Vision:
         return float(np.hypot(*pts.T).min()) < ARM_ZONE_M
 
     def tools(self, dets):
-        """Tischkamera: name -> (x, y) in Arm-Koordinaten (bestes Exemplar je Werkzeug)."""
+        """Tischkamera: name -> Greifpunkt (x, y) in Arm-Koordinaten, m (bestes Exemplar je Werkzeug). Greifpunkt =
+        angeklickte Stelle (Anlernen), sonst dickste Stelle nahe dem Schwerpunkt (table.ToolFinder.detect)."""
         if self.H is None:
             return {}
-        positions = {}
-        for name, det in _best_tools(dets).items():
-            if name == "ratchet":
-                pose = table_pose(self.H, det)
-                if pose is not None:
-                    positions[name] = pose.grasp_xy
-            else:
-                positions[name] = to_table(self.H, det["center"])
-        return positions
-
-    def tool_poses(self, dets) -> dict[str, ToolPose]:
-        """Tischlage mit messbarer Längsachse je Werkzeug (m, rad ab Arm-x, links positiv)."""
-        if self.H is None:
-            return {}
-        poses = {}
-        for name, det in _best_tools(dets).items():
-            pose = table_pose(self.H, det)
-            if pose is not None:
-                poses[name] = pose
-        return poses
+        return {name: to_table(self.H, det["center"]) for name, det in _best_tools(dets).items()}
 
     @staticmethod
     def person(dets, shape, dist=None):
@@ -422,8 +395,6 @@ class Vision:
 
 # --- Geometrie (ohne Modell testbar) ---
 GRASP_THICK = 0.8  # Kalibrierknopf: Greifpunkt-Kandidaten = Stellen mit mind. so viel der maximalen Dicke
-RATCHET_GRASP_FROM_HEAD_M = 0.121  # Greifpunkt aus den manuellen Lehrversuchen mit dieser Ratsche
-RATCHET_END_FRACTION = 0.25
 
 
 def _best_tools(dets):
@@ -434,66 +405,6 @@ def _best_tools(dets):
         if name not in ("person", "unknown") and (name not in best or d["conf"] > best[name]["conf"]):
             best[name] = d
     return best
-
-
-def _metric_tool_outline(H, det):
-    """Kontur aus dem entzerrten Bild auf die Tischfläche projizieren."""
-    poly = det.get("poly")
-    if poly is None or len(poly) < 3:
-        return None
-    contour = np.asarray(poly, dtype=np.float32).reshape(-1, 1, 2)
-    if not np.isfinite(contour).all() or cv2.contourArea(contour) == 0:
-        return None
-    metric = cv2.perspectiveTransform(contour, H)
-    if not np.isfinite(metric).all() or cv2.contourArea(metric) == 0:
-        return None
-    return metric
-
-
-def _ratchet_grasp(metric):
-    """Greifpunkt und Achse der Ratsche in Metern. Das breitere Ende ist der Kopf."""
-    points = metric.reshape(-1, 2).astype(float)
-    center = points.mean(axis=0)
-    centered = points - center
-    axis = np.linalg.eigh(np.cov(centered.T))[1][:, -1]
-    along = centered @ axis
-    across = centered @ np.array([-axis[1], axis[0]])
-    lo, hi = along.min(), along.max()
-    length = hi - lo
-    if length <= RATCHET_GRASP_FROM_HEAD_M:
-        return None
-    end = length * RATCHET_END_FRACTION
-    low_width = np.ptp(across[along < lo + end])
-    high_width = np.ptp(across[along > hi - end])
-    if math.isclose(low_width, high_width, rel_tol=0, abs_tol=1e-6):
-        return None
-    if high_width > low_width:
-        axis, lo = -axis, -hi
-    point = tuple(map(float, center + (lo + RATCHET_GRASP_FROM_HEAD_M) * axis))
-    if cv2.pointPolygonTest(metric, point, False) < 0:
-        return None
-    return point, math.atan2(axis[1], axis[0])
-
-
-def table_pose(H, det):
-    """Achse, Maße und Greifpunkt aus der entzerrten Kontur bestimmen."""
-    metric = _metric_tool_outline(H, det)
-    if metric is None:
-        return None
-    center, (length, width), angle_deg = cv2.minAreaRect(metric)
-    if length < width:
-        length, width = width, length
-        angle_deg += 90
-    if width <= 0 or length < MIN_AXIS_RATIO * width:
-        return None
-    if det.get("name") == "ratchet":
-        grip = _ratchet_grasp(metric)
-        if grip is None:
-            return None
-        grasp_xy, _ = grip
-    else:
-        grasp_xy = to_table(H, det["center"])
-    return ToolPose(*center, math.radians(angle_deg) % math.pi, length, width, grasp_xy)
 
 
 def grasp(poly, at=None):
@@ -528,37 +439,20 @@ ARM_HALF_W = 0.05  # m: halbe Breite des Streifens Sockel -> Greifer, in dem der
 ARM_TIP_EXTRA = 0.06  # m: Streifen reicht so weit über die Greifermitte hinaus (Backen)
 
 # Greifer ohne drehbares Handgelenk, Backen schließen seitlich (quer zur Richtung Arm-Basis -> Greifpunkt):
-# das Werkzeug muss dort ungefähr in Armrichtung liegen und schmal genug sein. Kalibrierknöpfe:
-MAX_SKEW = math.radians(45)  # so schräg zur Armrichtung geht noch
-GRIP_MAX_MM = 60.0           # Öffnungsweite des Greifers (nachmessen!)
+# das Werkzeug muss dort ungefähr in Armrichtung liegen und schmal genug sein. Grenzen: greifen.py
 
 
-def grasp_check(H, poly, center, angle, *, max_opening_mm=GRIP_MAX_MM, max_skew_deg=math.degrees(MAX_SKEW)):
+def grasp_check(H, poly, center, angle):
     """Kann der Greifer hier überhaupt zupacken? -> None, "skew" (zu schräg) oder "wide" (zu breit)."""
+    import greifen
     p = np.array(to_table(H, center))
     q = np.array(to_table(H, (center[0] + 10 * math.cos(angle), center[1] + 10 * math.sin(angle))))
     axis = math.atan2(*(q - p)[::-1])
-    metric = cv2.perspectiveTransform(np.float32(poly).reshape(-1, 1, 2), H)
-    return _grasp_problem(metric, p, axis, max_opening_mm, max_skew_deg)
-
-
-def tool_grasp_check(H, det, *, max_opening_mm=GRIP_MAX_MM, max_skew_deg=math.degrees(MAX_SKEW)):
-    """Prüft die tatsächlich verwendete Greifstelle derselben Beobachtung."""
-    if det["name"] != "ratchet":
-        return grasp_check(H, det["poly"], det["center"], det["angle"],
-                           max_opening_mm=max_opening_mm, max_skew_deg=max_skew_deg)
-    metric = _metric_tool_outline(H, det)
-    grip = _ratchet_grasp(metric) if metric is not None else None
-    if grip is None:
-        return "unmeasured"
-    p, axis = grip
-    return _grasp_problem(metric, np.asarray(p), axis, max_opening_mm, max_skew_deg)
-
-
-def _grasp_problem(metric, p, axis, max_opening_mm, max_skew_deg):
-    radial = math.atan2(p[1], p[0])
-    if abs(math.remainder(axis - radial, math.pi)) > math.radians(max_skew_deg):
+    if greifen.schraeg_deg(*p, axis) > greifen.MAX_SCHRAEG:
         return "skew"
+    radial = math.atan2(p[1], p[0])
+    max_opening_mm = greifen.MAX_OEFFNUNG
+    metric = cv2.perspectiveTransform(np.float32(poly).reshape(-1, 1, 2), H)
     # Breite quer zur Armrichtung durch den Greifpunkt, in mm auf dem Tisch
     mm = metric.reshape(-1, 2) * 1000
     across = np.array([-math.sin(radial), math.cos(radial)])
@@ -579,75 +473,6 @@ def _grasp_problem(metric, p, axis, max_opening_mm, max_skew_deg):
     return None
 
 
-GRIP_DIFF = 35      # Graustufen: so viel Unterschied zum Bild vor dem Griff = Arm
-TIP_AHEAD = 0.02    # m: Greiferspitze liegt so weit vor der Greifermitte (Kalibrierknopf)
-
-
-def gripper_center(before, after, H, target, near=0.10):
-    """Wo steht der Greifer wirklich? Bild vor dem Griff (Arm weg) gegen Bild mit dem Greifer unten: was sich
-    geändert hat, ist der Arm; sein von der Arm-Basis am weitesten entfernter Punkt (nahe target) ist die
-    Greiferspitze, die Greifermitte liegt TIP_AHEAD dahinter. -> (x, y) in m im Arm-System oder None."""
-    g0 = cv2.GaussianBlur(cv2.cvtColor(before, cv2.COLOR_BGR2GRAY), (5, 5), 0)
-    g1 = cv2.GaussianBlur(cv2.cvtColor(after, cv2.COLOR_BGR2GRAY), (5, 5), 0)
-    mask = cv2.morphologyEx(((cv2.absdiff(g0, g1) > GRIP_DIFF) * 255).astype(np.uint8), cv2.MORPH_OPEN,
-                            np.ones((5, 5), np.uint8))
-    ys, xs = np.nonzero(mask)
-    if len(xs) < 50:
-        return None
-    pts = cv2.perspectiveTransform(np.float32(np.stack([xs, ys], 1)).reshape(-1, 1, 2), H).reshape(-1, 2)
-    pts = pts[np.hypot(*(pts - target).T) < near]  # nur der Greifer-Bereich, nicht der ganze Arm
-    if len(pts) < 20:
-        return None
-    r = np.hypot(*pts.T)
-    tip = pts[r >= np.percentile(r, 98)].mean(0)  # äußerste 2 %: robuster als ein einzelnes Pixel
-    u = tip / np.linalg.norm(tip)
-    return tuple(float(v) for v in tip - TIP_AHEAD * u)
-
-
-def jaw_pixel(closed, opened):
-    """Wo ist der Greifer im Bild? Zwischen Bild "Greifer zu" und "Greifer auf" bewegt sich nur die schwenkende Backe:
-    Schwerpunkt der größten geänderten Fläche. -> (x, y) Pixel oder None."""
-    g0 = cv2.GaussianBlur(cv2.cvtColor(closed, cv2.COLOR_BGR2GRAY), (5, 5), 0)
-    g1 = cv2.GaussianBlur(cv2.cvtColor(opened, cv2.COLOR_BGR2GRAY), (5, 5), 0)
-    mask = cv2.morphologyEx(((cv2.absdiff(g0, g1) > 30) * 255).astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
-    n, _, stats, cent = cv2.connectedComponentsWithStats(mask)
-    if n < 2:
-        return None
-    i = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
-    return tuple(float(v) for v in cent[i]) if stats[i, cv2.CC_STAT_AREA] >= 300 else None
-
-
-def fit_table_jaw(pix, targets_mm, search=40, step=2):
-    """Einmessen aus Backen-Pixeln: die Backe sitzt um einen festen Versatz (radial a, seitlich b, im Arm-eigenen
-    System) neben der angefahrenen Greifermitte. a, b werden mitgesucht. -> (H, Abweichung je Punkt mm, (a, b))."""
-    best = None
-    for a in range(-search, search + 1, step):
-        for b in range(-search, search + 1, step):
-            arm = []
-            for x, y in targets_mm:
-                r = math.hypot(x, y)
-                u = (x / r, y / r)
-                arm.append(((x + a * u[0] - b * u[1]) / 1000, (y + a * u[1] + b * u[0]) / 1000))
-            H, err = fit_table(pix, arm)
-            if H is None:
-                continue
-            score = float(np.mean(sorted(err)[:max(3, len(err) - 2)]))  # die zwei schlechtesten zählen nicht
-            if best is None or score < best[0]:
-                best = (score, H, err, (a, b))
-    return (None, [], (0, 0)) if best is None else best[1:]
-
-
-def fit_table(pix, arm_xy):
-    """Pixel <-> Arm-Koordinaten (m) -> (Homographie, Abweichung je Punkt in mm). Ausgleich über alle Punkte,
-    grobe Ausreißer (Greifer falsch erkannt) per RANSAC raus."""
-    H, inl = cv2.findHomography(np.float32(pix), np.float32(arm_xy), cv2.RANSAC, 0.015)
-    if H is None:
-        return None, []
-    err = [math.dist(to_table(H, p), a) * 1000 for p, a in zip(pix, arm_xy)]
-    return H, err
-
-
 def bearing(px, width):
     return -(px - width / 2) / (width / 2) * CAM_HFOV / 2  # links positiv, wie im Robot-Vertrag
 
@@ -655,24 +480,6 @@ def bearing(px, width):
 def to_table(H, px):
     x, y = cv2.perspectiveTransform(np.array([[px]], dtype=np.float32), H)[0, 0]
     return float(x), float(y)
-
-
-def make_calib(pixels):
-    H, _ = cv2.findHomography(np.array(pixels, dtype=np.float32), np.array(TABLE_MARKS, dtype=np.float32))
-    return H
-
-
-def _calibration_record():
-    if not os.path.exists(CALIB):
-        return {}
-    with open(CALIB, encoding="utf-8") as file:
-        return json.load(file)
-
-
-def load_calib():
-    """-> (Homographie, Tischzone in entzerrten Pixeln) oder (None, None)."""
-    calib = TableCalibration.from_record(_calibration_record())
-    return calib.H, calib.roi
 
 
 # --- Kommandozeile ---
@@ -815,8 +622,6 @@ def live(args):
         if frame is None:
             break
         raw = frame.copy()
-        if "table" in cameras:
-            frame = vision.rectify_table(frame)
         t = time.perf_counter()
         dets = vision.detect(frame)
         draw(frame, dets, vision)
@@ -832,37 +637,6 @@ def live(args):
             print("gespeichert:", path, flush=True)
 
 
-def calib(args):
-    from calibration_web import read_record, write_record
-    frame = open_source(args)()
-    size = (frame.shape[1], frame.shape[0])
-    previous, revision = read_record(CALIB)
-    draft = draft_from_record(previous, size)
-    mx, my = draft["mirror_x"], draft["mirror_y"]
-    if mx:
-        frame = cv2.flip(frame, 1)
-    if my:
-        frame = cv2.flip(frame, 0)
-    clicks = []
-    cv2.namedWindow("Kalibrierung")
-    cv2.setMouseCallback("Kalibrierung", lambda e, x, y, *_: e == cv2.EVENT_LBUTTONDOWN and clicks.append((x, y)))
-    while len(clicks) < 4:
-        img = frame.copy()
-        for c in clicks:
-            cv2.circle(img, c, 6, (0, 0, 255), -1)
-        cv2.putText(img, f"Vom Arm: {CORNER_NAMES[len(clicks)]} {draft['arm_mm'][len(clicks)][:2]} mm", (10, 25),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
-        cv2.imshow("Kalibrierung", img)
-        if cv2.waitKey(30) & 0xFF == ord("q"):
-            return
-    draft["raw_pixels"] = [[size[0] - 1 - u if mx else u, size[1] - 1 - v if my else v] for u, v in clicks]
-    record = record_from_draft(previous, draft, size)
-    if read_record(CALIB)[1] != revision:
-        raise ValueError("Einmessung wurde inzwischen geändert. Neue Einmessung laden.")
-    write_record(CALIB, record)
-    print(f"gespeichert: {CALIB}")
-
-
 def teach(args):
     from table import teach
     names = args[args.index("--names") + 1].split(",") if "--names" in args else TOOLS
@@ -870,10 +644,6 @@ def teach(args):
 
 
 def selftest():
-    # Homographie: Pixel-Quadrat -> Tischmarken, Mittelpunkt landet in der Mitte
-    H = make_calib([(100, 100), (300, 100), (300, 300), (100, 300)])
-    x, y = to_table(H, (200, 200))
-    assert abs(x - 0.235) < 1e-3 and abs(y) < 1e-3, (x, y)
     # Greifpunkt/Winkel: waagerechter Balken -> Winkel 0, senkrechter -> 90°
     (cx, cy), a = grasp([(0, 0), (100, 0), (100, 10), (0, 10)])
     assert (round(cx), round(cy)) == (50, 5) and min(a, math.pi - a) < 0.01, a
@@ -918,37 +688,12 @@ def selftest():
     assert hx > 250 and abs(hy - 116.75) < 1, (hx, hy)
     k[9:11, 2] = 0.1  # keine Handgelenke sichtbar
     assert hand(k) is None
-    # Greifer nachmessen: Arm als dicker Strich von der Basis (Pixel 100,200 = Arm (0,0)) bis zur Spitze bei
-    # Arm (0,30 | 0,05); 1 px = 1 mm. Greifermitte = Spitze minus TIP_AHEAD in Armrichtung
-    Hg = np.array([[1e-3, 0, -0.1], [0, 1e-3, -0.2], [0, 0, 1]])
-    before = np.full((400, 500, 3), 255, np.uint8)
-    after = before.copy()
-    cv2.line(after, (100, 200), (400, 250), (30, 30, 30), 16)
-    gx, gy = gripper_center(before, after, Hg, (0.29, 0.05))
-    tip = np.array([0.30, 0.05])
-    want = tip - TIP_AHEAD * tip / np.linalg.norm(tip)
-    assert math.dist((gx, gy), want) < 0.01, ((gx, gy), want)
-    assert gripper_center(before, before, Hg, (0.29, 0.05)) is None  # kein Arm im Bild
     # Hauptperson: ohne Abstandsmessung die größte Box, mit LiDAR-Abstand die nächste
     far_big = {"name": "person", "box": [100, 50, 200, 450], "kpts": None}   # groß im Bild (nah an der Kamera?)
     near_small = {"name": "person", "box": [400, 200, 450, 400], "kpts": None}
     assert choose_person([far_big, near_small], (480, 640))[0] is far_big
     lidar_m = lambda p: 0.8 if p[0] < 0 else 2.5  # LiDAR: rechts im Bild (Winkel < 0) steht jemand bei 0,8 m
     assert choose_person([far_big, near_small], (480, 640), lidar_m)[0] is near_small
-    # Automatisches Einmessen: Backe zwischen "zu" und "auf" finden; Umrechnung + Backen-Versatz aus 8 Punkten
-    closed, opened = before.copy(), before.copy()
-    cv2.rectangle(opened, (300, 100), (330, 140), (20, 20, 20), -1)
-    jx, jy = jaw_pixel(closed, opened)
-    assert abs(jx - 315) < 2 and abs(jy - 120) < 2, (jx, jy)
-    assert jaw_pixel(closed, closed) is None
-    Hs = np.array([[1.2e-3, 1e-4, -0.1], [-2e-4, 1.1e-3, -0.25], [1e-6, 2e-6, 1.0]])
-    targets = [(x, y) for x in (150, 250, 350) for y in (-150, 0, 150) if (x, y) != (150, 0)]
-    a0, b0 = 20, -14  # Backe 2 cm vor und 1,4 cm rechts der Greifermitte
-    jaw_arm = [((x + a0 * x / math.hypot(x, y) - b0 * y / math.hypot(x, y)) / 1000,  # b: links positiv
-                (y + a0 * y / math.hypot(x, y) + b0 * x / math.hypot(x, y)) / 1000) for x, y in targets]
-    pix = [tuple(cv2.perspectiveTransform(np.float32([[p]]), np.linalg.inv(Hs))[0, 0]) for p in jaw_arm]
-    Hf, err, (a1, b1) = fit_table_jaw(pix, targets)
-    assert (a1, b1) == (a0, b0) and max(err) < 0.5, (a1, b1, err)
     # Personenrichtung: links im Bild = positiver Winkel
     assert bearing(0, 640) > 0 > bearing(640, 640) and bearing(320, 640) == 0
     print("ok")
@@ -956,4 +701,4 @@ def selftest():
 
 if __name__ == "__main__":
     args = sys.argv[1:]
-    {"calib": calib, "teach": teach, "test": lambda a: selftest()}.get(args[0] if args else "", live)(args)
+    {"teach": teach, "test": lambda a: selftest()}.get(args[0] if args else "", live)(args)

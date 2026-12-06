@@ -16,7 +16,6 @@ from elevenlabs.conversational_ai.conversation import AudioInterface, ClientTool
 from elevenlabs.conversational_ai.default_audio_interface import DefaultAudioInterface
 from openwakeword.model import Model
 
-from alignment import DEFAULT_TOLERANCE_DEG
 from voice_commands import VoiceCommands, direct_command
 from emote_audio import FRAME_BYTES, RATE
 
@@ -341,12 +340,9 @@ if __name__ == "__main__":
         call(name)
     dispatch = Mock(spec=Brain)
     handlers = Voice._tools(SimpleNamespace(brain=dispatch)).tools
-    handlers["align_all"][0]({})
-    dispatch.align_all.assert_called_once_with(DEFAULT_TOLERANCE_DEG)
-    handlers["check_tool"][0]({"tool": "wrench", "tolerance_deg": 5.5})
-    dispatch.check_tool.assert_called_once_with("wrench", 5.5)
-    handlers["bring_tool"][0]({"tool": "pliers", "tolerance_deg": 0})
-    dispatch.bring.assert_called_once_with("pliers", 0)
+    handlers["bring_tool"][0]({"tool": "pliers"})
+    dispatch.bring.assert_called_once_with("pliers")
+    assert "align_all" not in handlers and "check_tool" not in handlers
     ended = []
     v = SimpleNamespace(brain=brain, commands=VoiceCommands(brain), log=lambda t: None,
                         conv=SimpleNamespace(end_session=lambda: ended.append(1), send_contextual_update=lambda _: None))

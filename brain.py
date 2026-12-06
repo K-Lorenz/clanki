@@ -11,9 +11,7 @@ import queue
 import random
 import threading
 import time
-from collections import deque
 
-from alignment import DEFAULT_TOLERANCE_DEG, axis_error, plan_nudge
 from direct_motion import DirectCommands
 from lidar import BINS, bin_angle
 from robot import valid_scan
@@ -70,8 +68,6 @@ LINES = {  # Clänki ist immer den Tränen nahe (Stimme "Clänki weinerlich")
     "failed": ["Ich... ich schaff es einfach nicht... legst du es mir anders hin?",
                "Es rutscht mir immer weg... ich bin so ungeschickt... kannst du es anders hinlegen?"],
 }
-MAX_NUDGES = 8  # Kalibrierknopf: höchstens so viele Stöße pro Werkzeug
-MIN_PROGRESS_DEG = 0.25  # Kalibrierknopf: kleinste messbare Verbesserung nach einem Stoß
 PICK_TRIES = 3  # Greifversuche, bevor er aufgibt
 DROP_TRIES = 2  # so oft nach einem Herunterfallen neu greifen
 RELEASE_DELAY = 1.0  # s nach dem Ankommen an der Hand, bevor auf "danke" losgelassen wird (zugreifen lassen)
@@ -100,9 +96,9 @@ FACE_STATUS = {
 
 
 NAVIGATION_GOALS = frozenset(("come", "bring", "follow"))
-VISION_COMMANDS = NAVIGATION_GOALS | {"check_tool", "align_all"}
+VISION_COMMANDS = NAVIGATION_GOALS
 VISION_MISSIONS = frozenset(("FIND_PERSON", "DRIVE", "FOLLOW", "PICK", "HANDOVER", "WAIT_RECIPIENT",
-                             "ALIGN", "FIST_WAIT", "FISTBUMP"))
+                             "FIST_WAIT", "FISTBUMP"))
 VISION_OFF_MESSAGE = "Die Bilderkennung ist aus. Schalte sie im Stream auf Auto oder Ein."
 
 
@@ -144,7 +140,6 @@ class Brain(DirectCommands):
         self._offer_id = object()
         self.operator_status = ""
         self._stop_generation = 0
-        self._last_nudge = None
         self._clock = clock
         self._face_lock = threading.Lock()
         self._mechanism_face = None  # nur im Hauptthread gesetzt
@@ -219,14 +214,19 @@ class Brain(DirectCommands):
     def _vision_off(self):
         return getattr(self.robot, "vision_mode", "auto") == "off"
 
-    def bring(self, tool, tolerance_deg=DEFAULT_TOLERANCE_DEG):
-        return self._request_alignment("bring", tool, tolerance_deg)
-
-    def check_tool(self, name, tolerance_deg=DEFAULT_TOLERANCE_DEG):
-        return self._request_alignment("check_tool", name, tolerance_deg)
-
-    def align_all(self, tolerance_deg=DEFAULT_TOLERANCE_DEG):
-        return self._request_alignment("align_all", None, tolerance_deg)
+    def bring(self, tool):
+        generation = self._stop_generation
+        if self._vision_off():
+            return VISION_OFF_MESSAGE
+        if reason := self._tool_interlock():
+            return reason
+        seen = self.robot.tools(max_age=5)
+        if tool not in seen:
+            self.show_confusion()
+            return f"{tool} liegt nicht auf dem Tisch. Ich sehe: {', '.join(seen) or 'nichts'}."
+        if not self._queue_if_current(generation, "bring", tool):
+            return "Werkzeugauftrag durch Stopp verworfen."
+        return f"Okay, ich hole {tool}."
 
     def _tool_interlock(self, expected_held=None):
         if self.robot.arm == "blocked":
@@ -236,29 +236,6 @@ class Brain(DirectCommands):
         if self.robot.holding is not None and self.robot.holding != expected_held:
             return "Der Greifer hält bereits ein Werkzeug."
         return None
-
-    def _request_alignment(self, action, name, tolerance_deg):
-        generation = self._stop_generation
-        if self._vision_off():
-            return VISION_OFF_MESSAGE
-        try:
-            degrees = float(tolerance_deg)
-        except (ValueError, TypeError, OverflowError):
-            degrees = math.nan
-        if isinstance(tolerance_deg, bool) or not 0 <= degrees <= 90:
-            return "Bitte eine Toleranz zwischen 0 und 90 Grad angeben."
-        if reason := self._tool_interlock():
-            return reason
-        if action != "align_all":
-            seen = self.robot.tools(max_age=5)
-            if name not in seen:
-                self.show_confusion()
-                return f"{name} liegt nicht auf dem Tisch. Ich sehe: {', '.join(seen) or 'nichts'}."
-        if not self._queue_if_current(generation, action, (name, degrees)):
-            return "Werkzeugauftrag durch Stopp verworfen."
-        if action == "bring":
-            return f"Okay, ich hole {name}."
-        return f"Ich prüfe {name or 'alle Werkzeuge'} mit {degrees:g} Grad Toleranz."
 
     def come(self):
         generation = self._stop_generation
@@ -321,9 +298,6 @@ class Brain(DirectCommands):
                         self._target_revision += 1
                         if self.goal in NAVIGATION_GOALS:
                             self._brake_now()
-                    if updates.get("drive_while_gripping") is False and self._follow_settings["drive_while_gripping"]:
-                        if stop_grip_drive := getattr(self.robot, "stop_grip_drive", None):
-                            stop_grip_drive()
                 finally:
                     self._follow_settings.update(updates)
                 return self._follow_settings.copy()
@@ -470,10 +444,6 @@ class Brain(DirectCommands):
             if (self.state in ("PICK", "HANDOVER", "WAIT_RECIPIENT", "RELEASE") or self.grip_pending
                     or r.arm in ("handover", "blocked", "fistbump")
                     or (r.holding is not None and r.busy())):
-                if (self._follow_settings.get("drive_while_gripping")
-                        and (self.state == "PICK" or (self.state == "IDLE" and self.grip_pending))
-                        and (drive := getattr(r, "drive_during_grip", None))):
-                    return drive(v, w)
                 return False
             self._stop_generation += 1
             enqueue_stop = not self._stop_pending
@@ -597,8 +567,6 @@ class Brain(DirectCommands):
             self.stop()
             if self.state == "FISTBUMP":
                 self.robot.end_fistbump()
-            elif self.state in ("ALIGN", "PICK"):
-                self.robot.cancel_nudge()
             self._to("IDLE")
             self.say(f"Armauftrag abgebrochen: {reason}")
             return
@@ -613,8 +581,6 @@ class Brain(DirectCommands):
             if self.state in ("FIST_WAIT", "FISTBUMP"):
                 self._finish_fistbump(VISION_OFF_MESSAGE)
             else:
-                if self.state in ("ALIGN", "PICK"):
-                    r.cancel_nudge()
                 self._to("IDLE")
             return
         if self.goal in NAVIGATION_GOALS and self._active_revision != self._target_revision:
@@ -624,10 +590,9 @@ class Brain(DirectCommands):
                 self._to("IDLE")
                 return
         on_tool_approach = self.goal == "bring" and self.state in ("FIND_PERSON", "DRIVE")
-        if on_tool_approach or self.state in ("ALIGN", "PICK", "WAIT_RECIPIENT"):
+        if on_tool_approach or self.state in ("PICK", "WAIT_RECIPIENT"):
             expected_held = self.tool if self.state in ("PICK", "WAIT_RECIPIENT") else None
             if reason := self._tool_interlock(expected_held):
-                r.cancel_nudge()
                 self._drive(0, 0)
                 self._to("IDLE")
                 self.say(reason)
@@ -658,7 +623,7 @@ class Brain(DirectCommands):
             if self.state == "WAIT_RECIPIENT":
                 self._wait_for_recipient()
                 return
-            needs_recipient = self.state in ("PICK", "HANDOVER") or (
+            needs_recipient = self.state == "HANDOVER" or (
                 self.state == "RELEASE" and self.release_to_recipient and not r.handover_opened())
             if needs_recipient and not self._recipient_ready():
                 self._pause_delivery()
@@ -688,7 +653,7 @@ class Brain(DirectCommands):
 
         elif self.state == "PICK" and not r.busy():
             if r.arm != "holding":
-                self._align_tool(self.tool, pickup=True)
+                self._pick_tool(self.tool)
             elif hasattr(r, "pick_ok") and not r.pick_ok():  # Greifer leer oder Werkzeug liegt noch da
                 r.arm_release()  # aufmachen, Arm aus dem Bild; danach neu erkennen und nochmal greifen
                 if self.tries >= PICK_TRIES:
@@ -698,15 +663,6 @@ class Brain(DirectCommands):
                     self._say("retry")
             else:
                 self._to("HANDOVER")
-
-        elif self.state == "ALIGN" and not r.busy():
-            if self._align_names is None:
-                self._align_names = deque(r.tools())
-                if not self._align_names:
-                    self.say("Ich sehe keine Werkzeuge auf dem Tisch.")
-                    self._to("IDLE")
-            else:
-                self._align_tool(self._align_names[0], pickup=False)
 
         elif self.state in ("FOLLOW", "FIND_PERSON", "DRIVE"):
             self._navigate(dt)
@@ -747,8 +703,6 @@ class Brain(DirectCommands):
         try:
             self._drive(0, 0)
             r.pause_handover()
-            if self.state == "PICK":
-                r.cancel_nudge()
             if self.state == "RELEASE" and r.handover_opened():
                 return  # Der Greifer hat bereits geöffnet, der leere Arm fährt in Ruhepose.
             if r.follow_ambiguous():
@@ -1005,80 +959,28 @@ class Brain(DirectCommands):
         if direction:
             self.search_direction = direction
 
-    def _align_tool(self, name, *, pickup):
+    def _pick_tool(self, name):
+        """Werkzeug neu erkennen und greifen. Zu schräg/zu breit: bitten, es anders hinzulegen."""
         r = self.robot
-        pose = r.tool_poses().get(name)
-        if not self.q.empty() or self._vision_off():  # Stopp oder neuer Auftrag während der Kameraaufnahme
+        pos = r.tools().get(name)
+        if (not self.q.empty() or self._vision_off() or self._stop_pending
+                or self._active_revision != self._target_revision):  # Stopp/Zielwechsel während der Kameraaufnahme
             return
-        if reason := self._tool_interlock():
-            self._to("IDLE")
-            self.say(reason)
-            return
-        if pose is None:
-            if pickup and name not in r.tools(max_age=5):
-                tool = NAMES.get(name, name)
-                self._say("gone", t=tool, T=tool[0].upper() + tool[1:])
-                self._to("IDLE")
-                return
-            self._alignment_result(name, "Lage nicht messbar. Bitte Sicht und Tischkalibrierung prüfen.")
-            return
-
-        nudge = plan_nudge(pose, self._tolerance_deg)
-        error = abs(math.degrees(axis_error(pose)))
-        if nudge is None:
-            if not pickup:
-                self._alignment_result(name, f"liegt mit {error:.1f}° innerhalb der Toleranz.", aligned=True)
-                return
-            # Auch an einem radial liegenden Werkzeug kann die angelernte Greifstelle zu breit oder schräg sein.
-            problem = r.grasp_problem(name) if hasattr(r, "grasp_problem") else None
-            if not self.q.empty():
-                return
-            if problem == "unmeasured":
-                self._alignment_result(name, "Greifpunkt nicht sicher messbar.")
-                return
-            if problem:
-                tool = NAMES.get(name, name)
-                self._say(problem, t=tool, T=tool[0].upper() + tool[1:])
-                self._to("IDLE")
-                return
-            with self._control_lock:
-                if not self._recipient_ready():
-                    return
-                picked = r.arm_pick(name, *(pose.grasp_xy or (pose.x, pose.y)))
-            if picked is False:
-                self._alignment_result(name, "Greiffreigabe veraltet. Bitte Werkzeug und Einmessung neu prüfen.")
-                return
-            self._mechanism_face = "picking"
-            self.tries += 1
-            self._last_nudge, self._nudges = None, 0
-            return
-        if self._nudges >= MAX_NUDGES:
-            self._alignment_result(name, f"nach {self._nudges} Stößen noch {error:.1f}° Abweichung.")
-        elif self._last_nudge and self._last_nudge.progress_deg(pose) < MIN_PROGRESS_DEG:
-            self._alignment_result(name, f"keine ausreichende Verbesserung, noch {error:.1f}° Abweichung.")
-        else:
-            with self._control_lock:
-                if self._stop_pending or self._vision_off() or (pickup and not self._recipient_ready()):
-                    return
-                nudging = r.arm_nudge(name, nudge)
-            if nudging:
-                self._last_nudge = nudge
-                self._nudges += 1
-            else:
-                self._alignment_result(name, f"{error:.1f}° Abweichung. Bitte das Werkzeug radial zur Arm-Basis legen.")
-
-    def _alignment_result(self, name, message, aligned=False):
-        self.say(f"{name}: {message}")
-        self._last_nudge, self._nudges = None, 0
-        if self.goal == "bring":
+        tool = NAMES.get(name, name)
+        if pos is None:
+            self._say("gone", t=tool, T=tool[0].upper() + tool[1:])
             self._to("IDLE")
             return
-        self._align_failed += int(not aligned)
-        self._align_names.popleft()
-        if not self._align_names:
-            if self.goal == "align_all":
-                self.say(f"Tisch geprüft. Werkzeuge außerhalb der Toleranz oder ungeprüft: {self._align_failed}.")
+        if problem := r.grasp_problem(name):
+            self._say(problem, t=tool, T=tool[0].upper() + tool[1:])
             self._to("IDLE")
+            return
+        if r.arm_pick(name, *pos) is False:
+            self.say("Ich kann gerade nicht greifen. Ist der Tisch eingemessen (Seite Greifen)?")
+            self._to("IDLE")
+            return
+        self._mechanism_face = "picking"
+        self.tries += 1
 
     def _steer(self, bearing, dist, scan, *, prefer_straight=False):
         # Lokal reaktiv (freier Korridor Richtung bearing); den groben Weg plant robot.route() auf der Karte
@@ -1137,12 +1039,9 @@ class Brain(DirectCommands):
             else:
                 self._operator_message("Der Fistbump läuft. Zum Beenden Stopp drücken.")
                 return
-        if cmd in ("bring", "check_tool", "align_all"):
-            if reason := self._tool_interlock():
-                self.say(reason)
-                return
-        if self.state in ("ALIGN", "PICK") and (cmd == "stop" or cmd in VISION_COMMANDS):
-            r.cancel_nudge()
+        if cmd == "bring" and (reason := self._tool_interlock()):
+            self.say(reason)
+            return
         if cmd == "stop":
             with self._control_lock:
                 self._drive(0, 0)
@@ -1177,21 +1076,9 @@ class Brain(DirectCommands):
         elif cmd in VISION_COMMANDS:
             if r.arm != "home" or r.busy():
                 return
-            if cmd in ("bring", "check_tool", "align_all"):
-                self.tool, self._tolerance_deg = arg
-                self._last_nudge, self._nudges = None, 0
-            if cmd in NAVIGATION_GOALS:
-                if cmd == "bring":
-                    self.drops = 0
-                self._start_navigation(cmd)
-            else:
-                self._drive(0, 0)
-                if self.goal in NAVIGATION_GOALS:
-                    r.set_follow_appearance(None)
-                self.goal = cmd
-                self._align_failed = 0
-                self._align_names = None if cmd == "align_all" else deque([self.tool])
-                self._to("ALIGN")
+            if cmd == "bring":
+                self.tool, self.drops = arg, 0
+            self._start_navigation(cmd)
         elif cmd == "release" and self.state == "HANDOVER" and arg is self._offer_id:
             self.release_wanted = True
         elif cmd == "release" and arg is None and self.goal != "bring" and (
@@ -1411,17 +1298,17 @@ if __name__ == "__main__":
         brain.bring("ratchet")
         brain.tick(0)
         assert brain.state == "PICK"
-        observe_tool_poses = robot.tool_poses
+        observe_tools = robot.tools
 
-        def interrupted_tool_poses():
-            poses = observe_tool_poses()
+        def interrupted_tools(max_age=0):
+            seen = observe_tools(max_age)
             if action == "stop":
                 brain.stop()
             else:
                 brain.set_follow_settings(target="red_hair")
-            return poses
+            return seen
 
-        robot.tool_poses = interrupted_tool_poses
+        robot.tools = interrupted_tools
         brain.tick(0.05)
         brain.tick(0.05)
         assert brain.state == "IDLE" and robot.holding is None and "ratchet" in robot.on_table

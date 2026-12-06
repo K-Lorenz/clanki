@@ -104,19 +104,14 @@ class DeliveryFollowTest(unittest.TestCase):
             self.until(lambda: self.brain.state == "FOLLOW")
             select.assert_not_called()
 
-    def test_empty_parked_arm_resumes_approach_to_same_recipient_before_pickup(self):
+    def test_recipient_may_leave_during_pickup_and_is_awaited_for_the_handover(self):
         self.person_at(.68)
         self.brain.bring("pliers")
         self.until(lambda: self.brain.state == "PICK")
         with patch.object(self.robot, "set_follow_appearance", wraps=self.robot.set_follow_appearance) as select:
             self.robot.person_pos = [20, 20]
-            self.tick()
-            self.assertEqual(self.brain.state, "DRIVE")
-            self.assertEqual((self.robot.v, self.robot.w), (0, 0))
-            self.assertIsNone(self.robot.holding)
-            self.person_at(1.4)
-            self.until(lambda: self.robot.v > 0)
-            self.assertEqual(self.brain.goal, "bring")
+            self.until(lambda: self.robot.holding == "pliers" and not self.robot.busy())
+            self.until(lambda: self.brain.state == "WAIT_RECIPIENT")
             self.person_at(.68)
             self.until(self.offered)
             select.assert_not_called()

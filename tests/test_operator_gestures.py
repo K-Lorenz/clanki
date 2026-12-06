@@ -1,9 +1,7 @@
 import math
 import threading
 import time
-import tempfile
 import unittest
-from pathlib import Path
 from types import SimpleNamespace
 
 from brain import Brain, FIST_OFFER_SECONDS
@@ -73,44 +71,6 @@ class OperatorTests(unittest.TestCase):
         self.r.holding = "ratchet"
         self.assertIn("Werkzeug", command(self.b, "fistbump"))
         self.assertIn("Werkzeug", command(self.b, "grip"))
-
-    def test_panel_selects_one_action_and_drops_duplicate_or_stopped_grips(self):
-        from real_robot import operator_controls
-        state = lambda: operator_controls(self.r, self.b, True)
-        self.assertEqual(state()["grip_action"], "grip")
-        command(self.b, "grip")
-        self.assertFalse(state()["grip_available"])
-        command(self.b, "grip")
-        self.assertEqual(self.b.q.qsize(), 1)
-        self.b.stop()
-        self.advance(.05)
-        self.assertTrue(state()["grip_available"])
-        self.assertFalse(self.r.manual_grip)
-        command(self.b, "grip")
-        self.advance(.05)
-        self.assertEqual(state()["grip_action"], "release")
-        command(self.b, "grip")
-        self.assertTrue(self.b.q.empty())
-        command(self.b, "release")
-        self.advance(.05)
-        self.assertEqual(state()["grip_action"], "grip")
-
-    def test_panel_offers_release_for_handover_or_recovery(self):
-        from real_robot import operator_controls
-        self.r.arm = "blocked"
-        self.assertEqual(operator_controls(self.r, self.b, True)["grip_action"], "release")
-        self.r.holding, self.r.arm = "pliers", "handover"
-        self.b._to("HANDOVER")
-        self.assertTrue(operator_controls(self.r, self.b, True)["grip_available"])
-        command(self.b, "release")
-        command(self.b, "release")
-        self.assertEqual(self.b.q.qsize(), 1)
-        self.assertFalse(operator_controls(self.r, self.b, True)["grip_available"])
-        self.advance(.05)
-        controls = operator_controls(self.r, self.b, True)
-        self.assertEqual(controls["grip_action"], "release")
-        self.assertFalse(controls["grip_available"])
-        self.assertTrue(self.b.q.empty())
 
     def test_stop_supersedes_operator_command_still_in_queue(self):
         self.b.grip()
@@ -211,33 +171,27 @@ class StationaryHardwareTests(unittest.TestCase):
 
     def test_page_exposes_gesture_and_live_outcome(self):
         page = drive_page()
-        for name in ('data-cmd="fistbump"', "id=operator-grip", "id=operator-torque", "/operator-controls", "<h2>Steuern</h2>"):
+        for name in ('data-cmd="fistbump"', 'data-cmd="release"', "<h2>Steuern</h2>"):
             self.assertIn(name, page)
         self.assertNotIn('data-cmd="grip"', page)
-        self.assertNotIn('data-cmd="release"', page)
 
     def test_driver_transport_only_reads_during_offer_and_only_moves_jaw_on_request(self):
         import roarm
-        from arm_workspace import MotionDenied, Workspace
-        with tempfile.TemporaryDirectory() as folder:
-            self.r.arm_dev = dev = roarm.RoArm("memory", serial_cls=roarm.FakeSerial,
-                                               calibration_path=Path(folder) / "missing.json")
-            self.r.operator_grip(True)
-            self.assertEqual([msg["T"] for msg in dev.s.sent if msg["T"] != 105], [106])
-            dev.s.sent.clear()
+        self.r.arm_dev = dev = roarm.RoArm("memory", serial_cls=roarm.FakeSerial)
+        self.r.operator_grip(True)
+        self.assertEqual([msg["T"] for msg in dev.s.sent if msg["T"] != 105], [106])
+        dev.s.sent.clear()
+        self.r.offer_fistbump()
+        self.assertTrue(self.r.fistbump_ready())
+        self.r.end_fistbump()
+        self.assertTrue(dev.s.sent and all(msg["T"] == 105 for msg in dev.s.sent))
+        dev.torque(False)  # von Hand geführt: weder Backe noch Angebot
+        dev.s.sent.clear()
+        with self.assertRaises(roarm.MotionDenied):
+            self.r.operator_grip(False)
+        with self.assertRaises(roarm.MotionDenied):
             self.r.offer_fistbump()
-            self.assertTrue(self.r.fistbump_ready())
-            self.r.end_fistbump()
-            self.assertTrue(dev.s.sent and all(msg["T"] == 105 for msg in dev.s.sent))
-            dev.set_workspace(Workspace.from_record({"arm_workspace": {"zones": [
-                {"name": "Kamera", "points_mm": [[200, -30, 180], [300, 30, 280]]}
-            ]}}))
-            dev.s.sent.clear()
-            with self.assertRaises(MotionDenied):
-                self.r.operator_grip(False)
-            with self.assertRaises(MotionDenied):
-                self.r.offer_fistbump()
-            self.assertTrue(all(msg["T"] == 105 for msg in dev.s.sent))
+        self.assertEqual(dev.s.sent, [])
 
 
 if __name__ == "__main__":

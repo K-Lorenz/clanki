@@ -1,14 +1,11 @@
 import json
 import tempfile
-import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from http.client import HTTPConnection
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 from brain import Brain
-from real_robot import RealRobot, serve
 from robot import FakeRobot
 from runtime_settings import FOLLOW_DEFAULTS, RuntimeSettings, SettingsWriteError
 
@@ -73,59 +70,3 @@ class RuntimeSettingsTests(unittest.TestCase):
         self.assertEqual(brain.robot.detection_fps, FOLLOW_DEFAULTS["detection_fps"])
         self.assertEqual(RuntimeSettings(self.path).follow, accepted)
         self.assertEqual(list(self.path.parent.iterdir()), [self.path])
-
-    def test_disabling_drive_while_gripping_saves_and_stops_before_publishing(self):
-        robot = FakeRobot()
-        brain = Brain(robot, preferences=self.settings)
-        observed = []
-        robot.stop_grip_drive = lambda: observed.append((RuntimeSettings(self.path).follow["drive_while_gripping"],
-                                                         brain.follow_settings["drive_while_gripping"]))
-        brain.set_follow_settings(drive_while_gripping=True)
-        brain.set_follow_settings(drive_while_gripping=False)
-        brain.set_follow_settings(drive_while_gripping=False)
-        self.assertEqual(observed, [(False, True)])
-        self.assertFalse(brain.follow_settings["drive_while_gripping"])
-
-    def test_failed_grip_drive_stop_does_not_leave_permission_enabled(self):
-        robot = FakeRobot()
-        brain = Brain(robot, preferences=self.settings)
-        robot.stop_grip_drive = Mock(side_effect=OSError("test"))
-        brain.set_follow_settings(drive_while_gripping=True)
-        with self.assertRaises(OSError):
-            brain.set_follow_settings(drive_while_gripping=False)
-        self.assertFalse(brain.follow_settings["drive_while_gripping"])
-        self.assertFalse(RuntimeSettings(self.path).follow["drive_while_gripping"])
-
-    def test_vision_http_saves_accepted_mode_only(self):
-        robot = RealRobot.__new__(RealRobot)
-        robot._preferences = self.settings
-        robot._vision_settings_lock = threading.Lock()
-        robot._vision_lock = threading.Lock()
-        robot.vision_mode = "auto"
-        robot.vision_brain = None
-        robot.front_active = robot.table_active = False
-        brain = Brain(robot, preferences=self.settings)
-        server = serve(robot, 0, host="::1", brain=brain)
-        self.addCleanup(server.server_close)
-        self.addCleanup(server.shutdown)
-
-        def post(path, body):
-            conn = HTTPConnection("::1", server.server_port, timeout=3)
-            try:
-                conn.request("POST", path, body)
-                response = conn.getresponse()
-                return response.status, json.loads(response.read())
-            finally:
-                conn.close()
-
-        self.assertEqual(post("/vision", "invalid")[0], 400)
-        self.assertEqual(post("/vision", "on"), (200, {"mode": "on", "front_active": False, "table_active": False}))
-        brain.state = "PICK"
-        self.assertEqual(post("/vision", "off")[0], 409)
-        self.assertEqual(RuntimeSettings(self.path).vision_mode, "on")
-        with patch("runtime_settings.os.replace", side_effect=OSError("test")), self.assertLogs("runtime_settings"):
-            self.assertEqual(post("/vision", "auto")[0], 503)
-            self.assertEqual(post("/follow-settings", '{"speed": 0.25}')[0], 503)
-        self.assertEqual(robot.vision_mode, "auto")
-        self.assertEqual(RuntimeSettings(self.path).vision_mode, "on")
-        self.assertEqual(brain.follow_settings, FOLLOW_DEFAULTS)
