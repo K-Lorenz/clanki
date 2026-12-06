@@ -182,7 +182,7 @@ def zuordnen(punkte, kandidaten):
     return best[1] if best else None
 
 
-ABLAGE_RAND = 40.0     # Kalibrierknopf: mm Abstand zum Rand des eingemessenen Bereichs
+ABLAGE_RAND = 100.0    # Kalibrierknopf: mm Abstand zum Rand des eingemessenen Bereichs (~ halbe Werkzeuglänge; 40 legte die Ratsche über die Kante)
 ABLAGE_REICHWEITE = (150.0, 380.0)  # Kalibrierknopf: mm von der Arm-Basis
 ABLAGE_ABSTAND = 80.0  # Kalibrierknopf: mm zu anderen Werkzeugen
 
@@ -245,7 +245,7 @@ def selftest():
     assert zuordnen(alt, kandidaten[:3]) is None
     import random
     rng = random.Random(1)
-    belegt = [(200.0, 0.0)]
+    belegt = [(160.0, 60.0)]
     for _ in range(20):
         x, y = ablageplatz(alt, belegt, rng)
         assert 60 + ABLAGE_RAND <= x <= 360 - ABLAGE_RAND and abs(y) <= 180 - ABLAGE_RAND, (x, y)
