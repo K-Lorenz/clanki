@@ -1730,13 +1730,22 @@ def greifen_aktion(robot, brain, action, data):
                 with open(os.path.join(GRASPLOG, f"{stamp}-{name}-{len(GREIFEN['bilder'])}.jpg"), "wb") as f:
                     f.write(jpeg)
 
+            ablage = target
+            if data.get("umsetzen"):  # Serie: woanders ablegen, damit jeder Versuch an einer neuen Stelle greift
+                import random
+                andere = [(q[0] * 1000, q[1] * 1000) for n, q in robot.tools(max_age=30).items() if n != name]
+                frei = greifen.ablageplatz(e.punkte, andere, random.Random())
+                if frei:
+                    ablage = (*frei, e.tisch_z(*frei) + e.versatz[2])
+            test["ablage"] = [round(v, 1) for v in ablage]
+
             def run():
                 try:
                     with robot._arm_lock:
                         bild("vorher")
                         ok = test["gehalten"] = arm.pick(*target, schritt=bild)
                         time.sleep(1.0)
-                        arm.place(*target)
+                        arm.place(*ablage)
                         arm.rest()
                     with open(os.path.join(GRASPLOG, "greiftests.jsonl"), "a") as f:
                         f.write(json.dumps({"zeit": stamp, **test}) + "\n")

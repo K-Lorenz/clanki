@@ -182,6 +182,27 @@ def zuordnen(punkte, kandidaten):
     return best[1] if best else None
 
 
+ABLAGE_RAND = 40.0     # Kalibrierknopf: mm Abstand zum Rand des eingemessenen Bereichs
+ABLAGE_REICHWEITE = (150.0, 380.0)  # Kalibrierknopf: mm von der Arm-Basis
+ABLAGE_ABSTAND = 80.0  # Kalibrierknopf: mm zu anderen Werkzeugen
+
+
+def ablageplatz(punkte, belegt, rng):
+    """Zufällige freie Stelle (x, y) mm zum Ablegen: im eingemessenen Bereich (konvexe Hülle der Punkte, ABLAGE_RAND
+    eingerückt), in Reichweite, weit genug von belegt [(x, y)]. -> (x, y) oder None."""
+    import cv2
+    hull = cv2.convexHull(np.float32([p[2:4] for p in punkte]))
+    xy = np.array([p[2:4] for p in punkte])
+    lo, hi = xy.min(0), xy.max(0)
+    for _ in range(500):
+        x, y = rng.uniform(lo[0], hi[0]), rng.uniform(lo[1], hi[1])
+        if (cv2.pointPolygonTest(hull, (float(x), float(y)), True) >= ABLAGE_RAND
+                and ABLAGE_REICHWEITE[0] <= math.hypot(x, y) <= ABLAGE_REICHWEITE[1]
+                and all(math.dist((x, y), b) >= ABLAGE_ABSTAND for b in belegt)):
+            return float(x), float(y)
+    return None
+
+
 def schraeg_deg(x, y, achse):
     """Winkel zwischen Werkzeugachse (rad, Arm-System, ohne Richtung) und Armrichtung am Greifpunkt, 0..90°."""
     return abs(math.degrees(math.remainder(achse - math.atan2(y, x), math.pi)))
@@ -222,6 +243,14 @@ def selftest():
     neu = zuordnen(alt, kandidaten)
     assert neu and all(abs(n[0] - a[0] - 15) < 1e-6 and abs(n[1] - a[1] + 10) < 1e-6 for n, a in zip(neu, alt)), neu
     assert zuordnen(alt, kandidaten[:3]) is None
+    import random
+    rng = random.Random(1)
+    belegt = [(200.0, 0.0)]
+    for _ in range(20):
+        x, y = ablageplatz(alt, belegt, rng)
+        assert 60 + ABLAGE_RAND <= x <= 360 - ABLAGE_RAND and abs(y) <= 180 - ABLAGE_RAND, (x, y)
+        assert 150 <= math.hypot(x, y) <= 380 and math.dist((x, y), belegt[0]) >= ABLAGE_ABSTAND
+    assert ablageplatz(alt, [(x, y) for x in range(0, 400, 20) for y in range(-200, 200, 20)], rng) is None
     import cv2
     bild = np.full((720, 1280, 3), 225, np.uint8)
     for pu, pv in [(400, 100), (900, 620), (640, 360)]:
