@@ -1399,8 +1399,12 @@ def greifen_frei(robot, brain):
         return "Erst den laufenden Auftrag stoppen."
     if robot.calibrating or getattr(robot, "_arm_jobs", 0) or robot._arm_lock.locked():
         return "Der Arm bewegt sich noch."
-    if robot.holding is not None or getattr(robot, "manual_grip", False) or robot.arm not in ("home", "unparked"):
-        return "Der Arm hält etwas oder ist nicht in Ruhe (Greifer auf: Steuern → „Greifer auf“)."
+    if robot.holding is not None:
+        return f"Clanki meint, er hält {robot.holding}. Steuern → „Loslassen“ (bzw. „Greifer auf“)."
+    if getattr(robot, "manual_grip", False):
+        return "Greifer wurde von Hand geschlossen (manueller Griff). Steuern → „Greifer auf“."
+    if robot.arm not in ("home", "unparked"):
+        return f"Arm ist nicht in Ruhe (Zustand {robot.arm}). Steuern → „Greifer auf“."
     if robot.v or robot.w:
         return "Erst die Fahrbasis anhalten."
     return None
@@ -1445,7 +1449,9 @@ def greifen_status(robot):
             "punkte": [round(f, 1) for f in e.fehler] if e.fehler else [None] * len(e.punkte),
             "px": GREIFEN["px"], "werkzeug": GREIFEN["werkzeug"], "griffe": len(GREIFEN["griffe"]),
             "werkzeuge": sorted({d["name"] for d in robot.table_dets if d["name"] in TOOLS}),
-            "test": GREIFEN["test"], "bilder": [label for label, _ in GREIFEN["bilder"]]}
+            "test": GREIFEN["test"], "bilder": [label for label, _ in GREIFEN["bilder"]],
+            "arm": robot.arm, "haelt": robot.holding, "manuell": getattr(robot, "manual_grip", False),
+            "backe": (getattr(robot.arm_dev, "last_fb", None) or {}).get("t") if robot.arm_dev else None}
 
 
 def _markieren(robot, img, roh=None, ziel=None, arm_xyz=None):
