@@ -17,7 +17,7 @@ from elevenlabs.conversational_ai.default_audio_interface import DefaultAudioInt
 from openwakeword.model import Model
 
 from alignment import DEFAULT_TOLERANCE_DEG
-from voice_commands import VoiceCommands
+from voice_commands import VoiceCommands, direct_command
 from emote_audio import FRAME_BYTES, RATE
 
 # "hey clanki" (selbst trainiert, siehe docs/entscheidungen.md); "hey jarvis" nur als Rückfall
@@ -29,6 +29,7 @@ THRESHOLD = 0.4  # Kalibrierknopf: 0.3 wenn echte Stimmen überhört werden (Tes
 RELEASE = re.compile(r"(?:(?:ok(?:ay)?|ja|bitte)[, ]+)*(?:lass los|loslassen|los lassen|"
                      r"(?:ich )?(?:hab(?:e)?(?:'s|s| (?:es|sie|ihn))|hab ich)|"
                      r"nimm weg|(?:du )?kannst loslassen)(?:[, ]+(?:bitte|danke|jetzt|cl[äa]nk[iy]))*")
+WAIT_RELEASE = "Ich warte auf dieselbe Person. Bitte bestätige das Loslassen beim nächsten Angebot erneut."
 # Wegschicken ohne Umweg übers Sprachmodell: Session sofort zu. Dazu kurze Danksagungen ("Danke Clanki"),
 # aber nicht "Danke, bring mir noch …".
 DISMISS = re.compile(r"\b(tschüss|tschüs|tschau|ciao|bye|das war'?s|das wär'?s|passt schon|schon gut|nichts mehr|"
@@ -178,7 +179,22 @@ class Voice:
     def _tools(self):
         commands = VoiceCommands(self.brain)
         self.commands = commands
+        commands.delivery_confirmation = (False, None)
         tools = ClientTools()
+
+        def guarded_gripper(manual_handler):
+            def handle(params):
+                delivery, offer = commands.delivery_confirmation
+                if delivery or self.brain.goal == "bring":
+                    if offer is None or offer is not self.brain.handover_offer:
+                        return WAIT_RELEASE
+                    return self.brain.release_offer(offer)
+                return manual_handler(params)
+            return handle
+
+        # Direktbefehl und verzögerter Modellaufruf verwenden dieselbe gesprochene Bestätigung.
+        for name in ("release", "open_grip"):
+            commands.handlers[name] = guarded_gripper(commands.handlers[name])
         for name in commands.handlers:
             tools.register(name, lambda params, name=name: commands.tool(name, params))
         return tools
@@ -194,6 +210,13 @@ class Voice:
                 except RuntimeError as exc:
                     self.log(f"Status ging nicht an den Agenten: {exc}")
 
+        state = self.brain.state
+        waiting = state == "WAIT_RECIPIENT"
+        delivery = self.brain.goal == "bring"
+        offer = self.brain.handover_offer
+        direct = direct_command(text) if delivery else None
+        direct_release = direct and direct[0] in ("release", "open_grip")
+        self.commands.delivery_confirmation = (delivery, offer if direct_release else None)
         if self.commands.heard(text, on_result=report_direct) is not None:
             return
 
@@ -203,17 +226,22 @@ class Voice:
         # Das Mikro hängt oft Hintergrundgespräche davor: nur der letzte Satz zählt
         last = ([s for s in re.split(r"[.!?…]+", low) if s.strip()] or [""])[-1]
         thanks = re.fullmatch(r"(?:(?:ok(?:ay)?|ja|hab's)[, ]+)?(?:danke|dankeschön|merci)(?:[, ]+cl[äa]nk[iy])?", last.strip(" ,"))
-        offering = self.brain.state == "HANDOVER" or getattr(self.brain.robot, "arm", None) == "handover"
-        if offering and RELEASE.fullmatch(last.strip(" ,")):
+        release = RELEASE.fullmatch(last.strip(" ,"))
+        farewell_thanks = re.fullmatch(r"(?:danke|dankeschön)[, ]+(?:tschüss|tschüs|ciao)", last.strip(" ,"))
+        if waiting and (thanks or release):
+            report_direct(WAIT_RELEASE)
+            return  # Gespräch offen halten, damit die Person das neue Angebot bestätigen kann.
+        if offer is not None and (release or thanks or farewell_thanks):
+            self.commands.delivery_confirmation = (delivery, offer)
+            self.brain.release_offer(offer)
+        elif not delivery and release and getattr(self.brain.robot, "arm", None) == "handover":
             self.brain.release()
         if DISMISS.search(last) or thanks:
             conv = self.conv
-            if self.brain.state in ("HANDOVER", "RELEASE"):
-                if thanks or re.fullmatch(r"(?:danke|dankeschön)[, ]+(?:tschüss|tschüs|ciao)", last.strip(" ,")):
-                    self.brain.release()  # "Danke" bei der Übergabe: loslassen, sobald man zugreifen konnte
+            if state in ("HANDOVER", "RELEASE"):
                 # Gespräch erst nach der Übergabe beenden: "danke" kommt oft, bevor man das Werkzeug hat
                 self.log("(Gespräch endet nach der Übergabe)")
-                threading.Thread(target=self._end_after_handover, args=(conv,), daemon=True).start()
+                threading.Thread(target=self._end_after_handover, args=(conv, offer), daemon=True).start()
                 return
             self.log("(weggeschickt, warte auf Wake-Word)")
             if conv:
@@ -231,12 +259,16 @@ class Voice:
                 except Exception:
                     return  # Gespräch ist schon zu
 
-    def _end_after_handover(self, conv, timeout=30.0):
+    def _end_after_handover(self, conv, offer, timeout=30.0):
         end = time.monotonic() + timeout
         while self.brain.state in ("HANDOVER", "RELEASE") and time.monotonic() < end:
+            if self.brain.state == "HANDOVER" and self.brain.handover_offer is not offer:
+                return
             time.sleep(0.2)
+        if self.brain.state == "WAIT_RECIPIENT":
+            return
         time.sleep(1.0)  # "Bitte schön" u. Ä. noch ausreden lassen
-        if conv is not None and self.conv is conv:
+        if conv is not None and self.conv is conv and self.brain.state not in ("WAIT_RECIPIENT", "HANDOVER"):
             self.log("(Übergabe fertig, Gespräch beendet)")
             conv.end_session()
 
@@ -337,9 +369,9 @@ if __name__ == "__main__":
     for text in ("Bitte noch nicht loslassen", "Ich hab es fast", "Soll ich loslassen?", "Nein danke"):
         Voice._heard(v, text)
     assert brain.q.empty(), "Nur eine eindeutige Freigabe darf den Greifer öffnen"
-    v._end_after_handover = lambda conv: ended.append("später")  # im Test nicht warten
+    v._end_after_handover = lambda conv, offer: ended.append("später")  # im Test nicht warten
     Voice._heard(v, "Danke, tschüss")
-    assert brain.q.queue[-1] == ("release", None)
+    assert brain.q.queue[-1] == ("release", brain.handover_offer)
     time.sleep(0.1)  # läuft im eigenen Thread
     assert ended[-1] == "später", "während der Übergabe nicht sofort auflegen"
     # Der zweite Zuruf gehört zur selben Übergabe. Der ausstehende Befehl genügt.
@@ -349,5 +381,5 @@ if __name__ == "__main__":
     brain._to("HANDOVER")
     v.brain, v.commands = brain, VoiceCommands(brain)
     Voice._heard(v, "Okay, lass los")
-    assert brain.q.queue[-1] == ("release", None), "loslassen auf Befehl"
+    assert brain.q.queue[-1] == ("release", brain.handover_offer), "loslassen auf Befehl"
     print("ok")

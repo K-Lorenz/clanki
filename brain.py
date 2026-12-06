@@ -1,4 +1,4 @@
-"""Ablaufsteuerung: IDLE → FIND_PERSON → DRIVE → PICK → HANDOVER → IDLE.
+"""Werkzeugauftrag: Person erreichen, im Stand greifen und übergeben, danach derselben Person folgen.
 
 Erst zur Person fahren, erst dort greifen und reichen: unterwegs hält der Arm nichts, und
 gegeben wird nur, wenn die Person wirklich da ist.
@@ -101,8 +101,23 @@ FACE_STATUS = {
 
 NAVIGATION_GOALS = frozenset(("come", "bring", "follow"))
 VISION_COMMANDS = NAVIGATION_GOALS | {"check_tool", "align_all"}
-VISION_MISSIONS = frozenset(("FIND_PERSON", "DRIVE", "FOLLOW", "PICK", "HANDOVER", "ALIGN", "FIST_WAIT", "FISTBUMP"))
+VISION_MISSIONS = frozenset(("FIND_PERSON", "DRIVE", "FOLLOW", "PICK", "HANDOVER", "WAIT_RECIPIENT",
+                             "ALIGN", "FIST_WAIT", "FISTBUMP"))
 VISION_OFF_MESSAGE = "Die Bilderkennung ist aus. Schalte sie im Stream auf Auto oder Ein."
+
+
+def _corridor_clearance(nearby, angle, stop_below):
+    """Nächstes Echo im Fahrkorridor bis zur Bremsdistanz; unter der Schwelle genügt der erste Treffer."""
+    nearest = SLOW_FROM
+    for a, d in nearby:
+        delta = a - angle
+        cosine = math.cos(delta)
+        forward = d * cosine
+        if cosine > 0 and forward < nearest and abs(d * math.sin(delta)) < HALF_WIDTH:
+            nearest = forward
+            if nearest < stop_below:
+                break
+    return nearest
 
 
 class Brain(DirectCommands):
@@ -125,6 +140,7 @@ class Brain(DirectCommands):
         self._searched_for_person = False
         self._stop_pending = None
         self.grip_pending = False
+        self._offer_id = object()
         self.operator_status = ""
         self._stop_generation = 0
         self._last_nudge = None
@@ -247,6 +263,8 @@ class Brain(DirectCommands):
         generation = self._stop_generation
         if self._vision_off():
             return VISION_OFF_MESSAGE
+        if self.state == "WAIT_RECIPIENT":
+            return "Ich warte hier. Komm wieder vor die Kamera und in Reichweite."
         if self.robot.arm == "handover":  # Arm ausgestreckt mit Werkzeug: nicht losfahren (Hintergrund-"komm her")
             return "Ich halte dir das Werkzeug schon hin. Sag 'lass los', wenn du es hast."
         if self.robot.arm != "home" or self.robot.busy():
@@ -324,18 +342,34 @@ class Brain(DirectCommands):
 
     set_arm_light = set_light
 
+    @property
+    def handover_offer(self):
+        return self._offer_id if self.state == "HANDOVER" else None
+
     def release(self):
         generation = self._stop_generation
+        offer = self.handover_offer
+        if self.goal == "bring" or offer is not None:
+            return self.release_offer(offer)
         if self.state in ("FIST_WAIT", "FISTBUMP") or self.robot.arm == "blocked" or (
                 self.state == "IDLE" and self.robot.holding is None and getattr(self.robot, "manual_grip", False)):
             return self.open_grip()
         parked_holding = self.state == "IDLE" and self.robot.arm == "holding"
-        if self.robot.arm != "handover" and self.state != "HANDOVER" and not parked_holding:
+        if self.robot.arm != "handover" and not parked_holding:
             return "Ich halte gerade nichts hin, da gibt es nichts loszulassen."  # ehrlich, sonst behauptet der Agent es
+        return self._queue_release(generation, None)
+
+    def release_offer(self, offer):
+        generation = self._stop_generation
+        if offer is None or offer is not self.handover_offer:
+            return "Zum Loslassen muss die Übergabe an dieselbe Person bereit sein."
+        return self._queue_release(generation, offer)
+
+    def _queue_release(self, generation, offer):
         with self._control_lock:
-            if self.grip_pending or (self.state == "HANDOVER" and getattr(self, "release_wanted", False)):
+            if self.grip_pending or (offer is not None and getattr(self, "release_wanted", False)):
                 return "Loslassen ist bereits angefragt."
-            if not self._queue_if_current(generation, "release", None):
+            if not self._queue_if_current(generation, "release", offer):
                 return "Loslassen durch Stopp verworfen."
             self.grip_pending = True
         return "Lasse los."
@@ -582,8 +616,8 @@ class Brain(DirectCommands):
                 self._to("IDLE")
                 return
         on_tool_approach = self.goal == "bring" and self.state in ("FIND_PERSON", "DRIVE")
-        if on_tool_approach or self.state in ("ALIGN", "PICK"):
-            expected_held = self.tool if self.state == "PICK" and r.arm == "holding" else None
+        if on_tool_approach or self.state in ("ALIGN", "PICK", "WAIT_RECIPIENT"):
+            expected_held = self.tool if self.state in ("PICK", "WAIT_RECIPIENT") else None
             if reason := self._tool_interlock(expected_held):
                 r.cancel_nudge()
                 self._drive(0, 0)
@@ -592,11 +626,13 @@ class Brain(DirectCommands):
                 return
         if getattr(r, "dropped", False):  # Greifer ging leer zu (RealRobot._watch_grip)
             r.dropped = False
-            if self.state in ("PICK", "HANDOVER", "RELEASE") and self.goal == "bring":
-                taken = self.state == "HANDOVER" and self.offered is not None
-                if self.state == "RELEASE" or taken or not self._recipient_ready():
-                    # Nachweislich leer: nur noch in Ruhepose zurück, auch wenn die Person schon weitergeht.
-                    self.release_to_recipient = False
+            if self.state in ("PICK", "HANDOVER", "WAIT_RECIPIENT", "RELEASE") and self.goal == "bring":
+                offered = self.state == "HANDOVER" and self.offered is not None
+                if self.state in ("RELEASE", "WAIT_RECIPIENT") or offered or not self._recipient_ready():
+                    # Ein leer gemeldeter Greifer allein bestätigt keine Übergabe.
+                    confirmed = self.release_to_recipient or (offered and self.release_wanted)
+                    self.release_to_recipient = bool(confirmed and (r.handover_opened() or self._recipient_ready()))
+                    r.pause_handover()
                     self._to("RELEASE")
                     return
                 r.arm_release()
@@ -610,10 +646,15 @@ class Brain(DirectCommands):
                     self._say("dropped")
                     self._to("PICK")  # neu erkennen, neu greifen
                 return
-        if self.state in ("PICK", "HANDOVER") and self.goal == "bring" and not self._recipient_ready():
-            self._to("IDLE")
-            self._say("lost")
-            return
+        if self.goal == "bring":
+            if self.state == "WAIT_RECIPIENT":
+                self._wait_for_recipient()
+                return
+            needs_recipient = self.state in ("PICK", "HANDOVER") or (
+                self.state == "RELEASE" and self.release_to_recipient and not r.handover_opened())
+            if needs_recipient and not self._recipient_ready():
+                self._pause_delivery()
+                return
 
         if self.state == "DIRECT":
             self._tick_motion(dt)
@@ -663,15 +704,15 @@ class Brain(DirectCommands):
             self._navigate(dt)
 
         elif self.state == "HANDOVER" and not r.busy():
-            if r.arm == "holding":
+            if r.arm == "holding" or (r.arm == "handover" and not self.offer_started):
                 with self._control_lock:
                     if self._recipient_ready():
-                        r.arm_handover()
+                        self.offer_started = r.arm_handover() is not False
                         self._mechanism_face = "offering"
-            elif self.offered is None:  # Arm ist an der Hand: erst jetzt "Hier, bitte"
+            elif r.arm == "handover" and self.offered is None:
                 self._say("handover")
                 self.offered = self.timer
-            elif self.release_wanted and self.timer - self.offered >= RELEASE_DELAY:
+            elif self.offered is not None and self.release_wanted and self.timer - self.offered >= RELEASE_DELAY:
                 self.release_to_recipient = True
                 self._to("RELEASE")  # "danke" kam (auch schon unterwegs): jetzt, wo man zugreifen konnte
 
@@ -682,20 +723,72 @@ class Brain(DirectCommands):
                         return
                     check = self.goal == "bring" and self.release_to_recipient
                     if check and not self._recipient_ready():
-                        self._to("IDLE")
+                        self._pause_delivery()
                     else:
                         r.arm_release(require_recipient=check)
                         self._mechanism_face = "releasing"
             else:
-                self._to("IDLE")
+                self._finish_release()
                 self.show_reaction("happy")
+
+    def _pause_delivery(self):
+        r = self.robot
+        self._drive(0, 0)
+        r.pause_handover()
+        if self.state == "PICK":
+            r.cancel_nudge()
+        if self.state == "RELEASE" and r.handover_opened():
+            return  # Der Greifer hat bereits geöffnet, der leere Arm fährt in Ruhepose.
+        if r.follow_ambiguous():
+            self._to("IDLE")
+            self._say("lost")
+            return
+        if self.state == "PICK" and r.arm == "home" and not r.busy() and r.holding is None:
+            self._to("DRIVE")  # Derselbe Empfänger; keine neue Zielauswahl.
+            return
+        self._resume_pick = self.state == "PICK"
+        self.release_to_recipient = self.release_wanted = False
+        self._to("WAIT_RECIPIENT")
+
+    def _wait_for_recipient(self):
+        r = self.robot
+        visible = r.follow_person() is not None
+        if r.follow_ambiguous() or (not visible and self.timer >= SEARCH_TIMEOUT):
+            self._to("IDLE")
+            self._say("lost")
+            return
+        if visible:
+            self.timer = 0.0
+        if r.busy():
+            return
+        if self._resume_pick and r.arm == "home" and r.holding is None:
+            self._to("DRIVE")
+        elif r.holding == self.tool and self._recipient_ready():
+            self._to("PICK" if self._resume_pick else "HANDOVER")
+
+    def _finish_release(self):
+        r = self.robot
+        with self._control_lock:
+            if (self.goal == "bring" and self.release_to_recipient and r.handover_opened()
+                    and r.holding is None and r.has_locked_recipient() and not self._vision_off()
+                    and not self._stop_pending and self._active_revision == self._target_revision):
+                # Bestehenden PersonTrack behalten, auch während einer kurzen Sichtlücke beim Einfahren.
+                self.goal = "follow"
+                self.search_swept = self.search_rate = 0.0
+                self.search_complete = self._searched_for_person = False
+                self.release_to_recipient = False
+                self._to("FOLLOW")
+            else:
+                self._to("IDLE")
 
     def _recipient_ready(self):
         if (self.goal != "bring" or self._stop_pending or self._vision_off()
                 or self._active_revision != self._target_revision or self.robot.follow_ambiguous()):
             return False
         recipient = self.robot.follow_person()
-        return recipient is not None and 0 < recipient[1] <= ARRIVE_AT and valid_scan(self.robot.scan())
+        offset = self.robot.follow_image_offset()
+        return (recipient is not None and 0 < recipient[1] <= ARRIVE_AT and offset is not None
+                and abs(offset) <= self._follow_settings["center_tolerance"] / 100 and valid_scan(self.robot.scan()))
 
     def _start_navigation(self, goal):
         self._clear_reaction("happy")
@@ -706,6 +799,7 @@ class Brain(DirectCommands):
             self._active_revision = self._target_revision
             self.goal = goal
         self.search_complete = self._searched_for_person = False
+        self._bring_detouring = False
         self.last_offset, self.search_direction = None, 1.0  # ohne erste Sichtung links suchen
         self.search_rate = self.search_swept = 0.0
         self.release_to_recipient = False
@@ -714,6 +808,7 @@ class Brain(DirectCommands):
 
     def _search(self, settings):
         r = self.robot
+        self._bring_detouring = False
         if self.timer > FACE_LOST_AFTER:
             self._clear_reaction("happy")
         ambiguous = r.follow_ambiguous()
@@ -723,7 +818,7 @@ class Brain(DirectCommands):
         remaining = math.radians(settings["search_angle"]) - self.search_swept
         if self.timer >= CAP_SEARCH_DELAY and remaining <= SEARCH_ANGLE_TOL:
             self.search_complete = True
-        acquiring = self.goal == "come" and self.come_point is None
+        acquiring = self.state == "FIND_PERSON" and self.goal in ("come", "bring")
         if acquiring and ambiguous:
             # Vor der ersten eindeutigen Sichtung gibt es noch keine zu schützende Zuordnung.
             with self._control_lock:
@@ -743,7 +838,8 @@ class Brain(DirectCommands):
 
     def _navigate(self, dt):
         r = self.robot
-        if r.arm != "home" or r.busy():
+        delivery = self.goal == "bring"
+        if r.arm != "home" or r.busy() or (delivery and r.holding is not None):
             self._to("IDLE")
             return
         settings = self.follow_settings
@@ -761,6 +857,7 @@ class Brain(DirectCommands):
             return
         scan = r.scan()
         if not valid_scan(scan):
+            self._bring_detouring = False
             self._drive(0, 0)
             return
         if self.state == "FIND_PERSON":
@@ -781,47 +878,59 @@ class Brain(DirectCommands):
                 self.come_point = x + dist * math.cos(yaw + bearing), y + dist * math.sin(yaw + bearing)
 
         centered = abs(offset) <= settings["center_tolerance"] / 100
-        if self.goal in ("follow", "come"):
-            # Beide Aufträge beurteilen den Haltezustand anhand derselben aktuellen Personensichtung.
-            standoff, tolerance = settings["stop_distance"], settings["distance_tolerance"]
+        tolerance = settings["distance_tolerance"]
+        if delivery:
+            # Der Bremspunkt liegt innerhalb der Übergabereichweite, damit die Basis diese Grenze erreicht.
+            standoff = max(STOP_AT, ARRIVE_AT - tolerance)
+            in_range = dist <= ARRIVE_AT
+            if in_range:
+                self._bring_detouring = False
+            else:
+                need = min(dist - 0.3, SLOW_FROM)
+                nearby = ((a, d) for a, d in scan if d <= SLOW_FROM + HALF_WIDTH)
+                if _corridor_clearance(nearby, bearing, need) < need:
+                    self._bring_detouring = True
+                elif self._bring_detouring and all(d > CAP_TURN_CLEARANCE for _, d in scan):
+                    # Nach dem Vorbeifahren erst wieder auf der Stelle zentrieren, wenn rundum Platz ist.
+                    self._bring_detouring = False
+        else:
+            standoff = settings["stop_distance"]
             if dist < standoff - tolerance:
                 self._back_away(standoff - dist, speed)
                 return
             in_range = dist <= standoff + tolerance
-            if not centered and (in_range or self.goal == "follow"):
-                self._follow_turn(CENTER_W * turn_scale * offset, scan)
+        if not centered and (in_range or self.goal == "follow" or (delivery and not self._bring_detouring)):
+            self._follow_turn(CENTER_W * turn_scale * offset, scan)
+            return
+        if in_range:
+            self._drive(0, 0)
+            if delivery:
+                with self._control_lock:
+                    if self._recipient_ready():
+                        self._to("PICK")
+            elif self.goal == "come":
+                self._to("IDLE")
+                self._say("here")
+            return
+
+        approach_speed = speed * min(1.0, (dist - standoff) / FOLLOW_BRAKE_RANGE)
+        if self.goal == "come":
+            dx, dy = self.come_point[0] - x, self.come_point[1] - y
+            bearing, dist = math.remainder(math.atan2(dy, dx) - yaw, 2 * math.pi), math.hypot(dx, dy)
+        if self.goal != "follow":
+            # Auch langsames Bremsen vor einem schmalen Abstandsbereich zählt als Fortschritt.
+            progress = min(PROGRESS, approach_speed * STUCK_AFTER / 2)
+            if self._stuck(dist, dt, progress):
                 return
-            if in_range:
-                self._drive(0, 0)
-                if self.goal == "come":
-                    self._to("IDLE")
-                    self._say("here")
+            if self.goal == "come" and dist <= tolerance:
+                self._drive(0, 0)  # Person ist inzwischen weiter weg als ihr gespeicherter Zielpunkt.
                 return
-            approach_speed = speed * min(1.0, (dist - standoff) / FOLLOW_BRAKE_RANGE)
-            if self.goal == "come":
-                dx, dy = self.come_point[0] - x, self.come_point[1] - y
-                bearing, dist = math.remainder(math.atan2(dy, dx) - yaw, 2 * math.pi), math.hypot(dx, dy)
-                # Auch langsames Bremsen vor einem schmalen Abstandsbereich zählt als Fortschritt.
-                progress = min(PROGRESS, approach_speed * STUCK_AFTER / 2)
-                if self._stuck(dist, dt, progress):
-                    return
-                if dist <= tolerance:  # Am gespeicherten Punkt warten, wenn die Person inzwischen weiter weg steht.
-                    self._drive(0, 0)
-                    return
-        else:
-            if dist <= ARRIVE_AT:
-                self._drive(0, 0)
-                self._to("PICK")
-                return
-            if self._stuck(dist, dt):
-                return
-            approach_speed = speed
         if hasattr(r, "route"):
             bearing = r.route(bearing, dist)
-        v, w = self._steer(bearing, dist, scan, prefer_straight=centered and self.goal in ("come", "follow"))
+        v, w = self._steer(bearing, dist, scan, prefer_straight=centered)
         v = min(v, approach_speed)
         w = max(-FOLLOW_W_MAX, min(FOLLOW_W_MAX, w * turn_scale))
-        if v == 0:
+        if v <= 1e-12:  # cos(±90°) kann numerisch positiv sein, die Basis würde sich auf der Stelle drehen.
             self._follow_turn(w, scan)
         else:
             self._drive(v, w)
@@ -963,25 +1072,13 @@ class Brain(DirectCommands):
         # Jenseits dieser konservativen Grenze kann ein Echo nicht im Bremskorridor liegen.
         nearby = [(a, d) for a, d in scan if d <= SLOW_FROM + HALF_WIDTH]
 
-        def clearance(angle, stop_below):
-            nearest = SLOW_FROM
-            for a, d in nearby:
-                delta = a - angle
-                cosine = math.cos(delta)
-                forward = d * cosine
-                if cosine > 0 and forward < nearest and abs(d * math.sin(delta)) < HALF_WIDTH:
-                    nearest = forward
-                    if nearest < stop_below:  # Für diese Entscheidung genügt schon das erste Hindernis.
-                        break
-            return nearest
-
-        ahead = clearance(0.0, STOP_AT)
+        ahead = _corridor_clearance(nearby, 0.0, STOP_AT)
         if prefer_straight and abs(bearing) <= 2 * LIDAR_HALF_BIN and ahead >= need:
             target = 0.0  # Zwischen den realen LiDAR-Sektormitten bei ±2,5° liegt die Geradeausfahrt.
         else:
             # Bei gleichem Winkelfehler entscheidet die Scanreihenfolge.
             for target, echo_dist in sorted(scan, key=lambda ray: abs(ray[0] - bearing)):
-                if echo_dist >= need and clearance(target, need) >= need:
+                if echo_dist >= need and _corridor_clearance(nearby, target, need) >= need:
                     break
             else:
                 return 0.0, SEARCH_W
@@ -1080,13 +1177,15 @@ class Brain(DirectCommands):
                 self._align_failed = 0
                 self._align_names = None if cmd == "align_all" else deque([self.tool])
                 self._to("ALIGN")
-        elif cmd == "release" and self.state == "HANDOVER":
+        elif cmd == "release" and self.state == "HANDOVER" and arg is self._offer_id:
             self.release_wanted = True
-        elif cmd == "release" and (r.arm == "handover" or (self.state == "IDLE" and r.arm == "holding")):
+        elif cmd == "release" and arg is None and self.goal != "bring" and (
+                r.arm == "handover" or (self.state == "IDLE" and r.arm == "holding")):
             self._drive(0, 0)
             self._to("RELEASE")
 
     def _to(self, state):
+        previous = self.state
         if state == "IDLE" and self.goal is not None:
             self._drive(0, 0)
             if self.goal in NAVIGATION_GOALS:
@@ -1096,10 +1195,11 @@ class Brain(DirectCommands):
         self._keep_awake()
         if state == "DRIVE":
             self.best, self.stuck, self.waiting = math.inf, 0.0, False
-        if state == "PICK":
+        if state == "PICK" and previous != "WAIT_RECIPIENT":
             self.tries = 0
         if state == "HANDOVER":
-            self.offered, self.release_wanted = None, False
+            self._offer_id = object()  # Ein verspäteter Sprachbefehl gehört nur zum ursprünglichen Angebot.
+            self.offered, self.release_wanted, self.offer_started = None, False, False
 
 
 if __name__ == "__main__":
@@ -1133,9 +1233,12 @@ if __name__ == "__main__":
     brain.release()  # "danke" schon unterwegs: erst ankommen, dann kurz zugreifen lassen, dann los
     run(1.0)
     assert brain.state == "HANDOVER" and robot.holding == "pliers", "nicht schon unterwegs loslassen"
-    run(10, until=lambda: brain.state == "IDLE")
+    run(10, until=lambda: brain.state == "FOLLOW")
     assert any(s in LINES["handover"] for s in said), said
-    assert brain.state == "IDLE" and robot.holding is None
+    assert brain.state == "FOLLOW" and robot.holding is None and robot.arm == "home"
+    assert robot.handover_opened() and robot.has_locked_recipient()
+    brain.stop()
+    run(0.1)
 
     # Übergabe unterbrochen (Hintergrund-"komm her" vor dem Fix): "lass los" muss trotzdem loslassen
     assert "nichts loszulassen" in brain.release()
@@ -1145,11 +1248,12 @@ if __name__ == "__main__":
     run(10, until=lambda: brain.state == "IDLE")
     assert robot.holding is None and robot.arm == "home", (robot.holding, robot.arm)
 
-    # Werkzeug fällt beim Tragen raus -> neu greifen; an der Hand leer -> die Person hat es -> fertig
-    robot.person_pos = [robot.x + 0.6, robot.y]
+    # Werkzeug fällt beim Tragen raus -> neu greifen. Leerer Greifer ohne Quittierung beendet den Auftrag.
+    robot.person_pos = [robot.x + 0.6 * math.cos(robot.th), robot.y + 0.6 * math.sin(robot.th)]
     said.clear()
     brain.bring("pliers") if "pliers" in robot.tools() else brain.bring(next(iter(robot.tools())))
     run(30, until=lambda: brain.state == "HANDOVER")
+    assert brain.state == "HANDOVER" and robot.holding is not None
     tool = robot.holding
     robot.on_table[tool] = (0.2, 0.0)  # liegt wieder auf dem Tisch
     robot.dropped = True
@@ -1160,6 +1264,7 @@ if __name__ == "__main__":
     run(0.1)
     run(10, until=lambda: brain.state == "IDLE")
     assert brain.state == "IDLE" and robot.holding is None, brain.state
+    assert not robot.handover_opened()
     del robot.dropped
 
     # Gerade außerhalb des Bilds auf der Suchseite. Die Suchfahrt ist auf maximal 180° begrenzt.
@@ -1182,7 +1287,8 @@ if __name__ == "__main__":
     run(30, until=lambda: brain.state == "HANDOVER" and robot.arm == "handover")
     assert brain.state == "HANDOVER" and robot.holding == "wrench", brain.state
     brain.release()
-    run(10, until=lambda: brain.state == "IDLE")
+    run(10, until=lambda: brain.state == "FOLLOW")
+    assert brain.state == "FOLLOW" and robot.handover_opened()
     brain.come()
     robot.person_pos = [robot.x + 3.0, robot.y]
     run(15, until=lambda: brain.state == "IDLE")
@@ -1205,7 +1311,8 @@ if __name__ == "__main__":
     assert brain.state == "HANDOVER" and robot.holding == "ratchet", (brain.state, said)
     assert sum(s in LINES["retry"] for s in said) == 2, said
     brain.release()
-    run(10, until=lambda: brain.state == "IDLE")
+    run(10, until=lambda: brain.state == "FOLLOW")
+    assert brain.state == "FOLLOW" and robot.handover_opened()
     misses[:] = [False] * 10
     robot.on_table["screwdriver"] = (0.2, 0.0)
     said.clear()
@@ -1311,6 +1418,9 @@ if __name__ == "__main__":
     run(15, until=lambda: robot.holding is not None)
     robot.person_pos = [robot.x - 2, robot.y]
     run(3)
+    assert brain.state == "WAIT_RECIPIENT" and brain.cmd == (0, 0)
+    assert robot.holding == "ratchet" and not robot.handover_opened()
+    run(SEARCH_TIMEOUT, until=lambda: brain.state == "IDLE")
     assert brain.state == "IDLE" and robot.arm == "holding" and robot.holding == "ratchet"
     assert brain.release() == "Lasse los."
     run(6, until=lambda: brain.state == "IDLE")
@@ -1335,6 +1445,22 @@ if __name__ == "__main__":
         if loss == "taken":
             robot.dropped = True  # Rückmeldung: Greifer ist tatsächlich bereits leer
         run(6, until=lambda: brain.state == "IDLE")
+        if loss in ("person", "lidar"):
+            assert brain.state == "WAIT_RECIPIENT" and brain.cmd == (0, 0)
+            assert robot.holding == "ratchet" and not robot.handover_opened()
+        if loss == "person":
+            robot.person_pos = [robot.x + 0.6, robot.y]
+            run(4)
+            assert brain.state == "HANDOVER" and brain.offered is not None
+            assert robot.holding == "ratchet" and not brain.release_wanted  # neue Freigabe erforderlich
+            brain.release()
+            run(6, until=lambda: brain.state == "FOLLOW")
+            assert brain.state == "FOLLOW" and robot.handover_opened() and robot.holding is None
+            continue
+        if loss == "lidar":
+            brain.stop()
+            run(0.1)
+        assert brain.state == "IDLE" and not robot.handover_opened()
         if loss != "taken":
             assert robot.holding == "ratchet" and robot.arm == "handover"
             brain.release()  # ausdrücklich nach dem Abbruch, auch ohne automatische Zielfreigabe

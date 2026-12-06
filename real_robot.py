@@ -213,6 +213,7 @@ class RealRobot:
         self._grip_drive_open = self._grip_driving = False
         self._handover_lock = threading.Lock()
         self._handover_motion = None
+        self._handover_release = None
         self._front = self._table = self._table_raw = self._table_view = None
         self._table_stamp = 0.0
         self._table_lock = threading.Lock()
@@ -253,13 +254,12 @@ class RealRobot:
     # --- Wahrnehmung (echt) ---
     def _front_needed(self):
         from brain import VISION_MISSIONS
-        return self.vision_mode == "on" or (
-            self.vision_mode == "auto" and (
-                self.front_calibrating or
-                (self.vision_brain is not None and self.vision_brain.state in VISION_MISSIONS
-                 and self.vision_brain.state != "ALIGN")
-            )
-        )
+        if self.vision_mode != "auto":
+            return self.vision_mode == "on"
+        brain = self.vision_brain
+        return self.front_calibrating or (brain is not None and (
+            (brain.state in VISION_MISSIONS and brain.state != "ALIGN")
+            or (brain.state == "RELEASE" and brain.goal == "bring")))
 
     def front_ready(self):
         return time.monotonic() - self._front_seen_at <= PERSON_STALE
@@ -291,7 +291,7 @@ class RealRobot:
             brain = self.vision_brain
             reset = mode == "off" or self.vision_mode == "off"
             if mode == "off":
-                if brain and brain.state in ("ALIGN", "PICK", "HANDOVER", "RELEASE", "FISTBUMP"):
+                if brain and brain.state in ("ALIGN", "PICK", "HANDOVER", "WAIT_RECIPIENT", "RELEASE", "FISTBUMP"):
                     raise RuntimeError(f"Der Armablauf {brain.state} benötigt noch die Bilderkennung.")
                 try:
                     with calibration_access(self, "save"):
@@ -304,6 +304,7 @@ class RealRobot:
             if not reset:
                 return
             self._vision_generation += 1
+            self.set_follow_appearance(None)
             self._clear_front_recognition()
             if self.front_view is not None:
                 self.front_view = (self.front_view[0], [], None)
@@ -327,8 +328,14 @@ class RealRobot:
         from vision import PersonTrack, WhiteCapTracker
         cap = WhiteCapTracker() if appearance == "white_cap" else None
         track = PersonTrack() if lock_target or appearance == "person" else None
-        self._follow_mode = FollowSelection(appearance, time.monotonic(), cap, track, lock_target)
-        self._follow_frame = self._person = self._track = self._hand = None
+        # Zwischen Widerruf und Empfängerwechsel darf kein neuer Auftrag für die alte Generation starten.
+        with self._handover_lock:
+            if self._handover_motion is not None:
+                self._handover_motion.cancel()
+                self._handover_motion = None
+            self._handover_release = None
+            self._follow_mode = FollowSelection(appearance, time.monotonic(), cap, track, lock_target)
+            self._follow_frame = self._person = self._track = self._hand = None
 
     def _current_follow_frame(self):
         frame = self._follow_frame
@@ -340,6 +347,11 @@ class RealRobot:
         """Nur die aktuelle, eindeutige Sichtung seit Beginn dieses Folgeauftrags."""
         frame = self._current_follow_frame()
         return frame.target if frame else None
+
+    def has_locked_recipient(self):
+        """Bestehende Zuordnung, unabhängig von der aktuellen Sichtung und den Fahrfreigaben."""
+        mode = self._follow_mode
+        return bool(mode.lock_target and mode.track.position is not None and not mode.track.ambiguous)
 
     def follow_search_ready(self):
         """Nur ein frisches Bild ohne Treffer gibt die Suche frei; bei mehreren Treffern warten."""
@@ -922,12 +934,20 @@ class RealRobot:
         return (selection is self._follow_mode and target is not None and 0 < target[1] <= ARRIVE_AT
                 and valid_scan(self.scan()))
 
-    def _begin_handover(self):
+    def _begin_handover(self, *, release_to=None):
         from roarm import HandoverMotion
         with self._handover_lock:
+            if release_to is not None and release_to is not self._follow_mode:
+                return None
             if self._handover_motion is not None:
                 self._handover_motion.cancel()
-            self._handover_motion = HandoverMotion()
+            if release_to is None:
+                self._handover_motion = HandoverMotion()
+            else:
+                if self.handover_opened():  # Öffnungsbefehl konnte vor dem Widerruf bereits auf der Leitung sein.
+                    return None
+                self._handover_motion = HandoverMotion(allow_open=lambda: self._recipient_ready(release_to))
+                self._handover_release = (release_to, self._handover_motion)
             return self._handover_motion
 
     def _cancel_handover(self):
@@ -935,17 +955,30 @@ class RealRobot:
             if self._handover_motion is not None:
                 self._handover_motion.cancel()
 
+    def pause_handover(self):
+        """Künftige Übergabe- und Öffnungsbefehle sperren, auch während der Arm noch fährt."""
+        self._cancel_handover()
+
+    def handover_opened(self):
+        """Für diesen gebundenen Empfänger wurde der Öffnungsbefehl vollständig geschrieben."""
+        receipt = getattr(self, "_handover_release", None)
+        return receipt is not None and receipt[0] is self._follow_mode and receipt[1].opened.is_set()
+
     def arm_handover(self):
         selection = self._follow_mode
+        if self.holding is None or self.handover_opened():
+            return False
         motion = self._begin_handover()
         if (self.arm == "blocked" or self.vision_mode == "off"
                 or (selection.lock_target and not self._recipient_ready(selection))):
-            return
+            return False
         log("Arm reicht rüber")
         if not self.arm_dev:
             self.arm = "handover"
 
         def job(a):
+            # Auch beim Wiederanbieten bestätigt erst dieser Armauftrag das Erreichen der Übergabepose.
+            self.arm = "holding"
             if motion.stopped.is_set():
                 return
             end = time.monotonic() + HAND_WAIT
@@ -972,7 +1005,7 @@ class RealRobot:
 
     def _follow_hand(self, last, motion, selection=None):
         """Solange übergeben wird: der Hand laufend folgen (Werkzeug über der Handfläche halten).
-        Endet, sobald losgelassen wird (arm_release setzt arm um; der Arm-Lock lässt die laufende Fahrt fertig)."""
+        Pausieren und Loslassen sperren weitere Fahrten. Ein bereits gesendeter Hub kann noch auslaufen."""
         import roarm
         smooth = last
         while (not motion.stopped.is_set() and self.arm == "handover" and self.arm_dev
@@ -1004,13 +1037,20 @@ class RealRobot:
         selection = self._follow_mode if require_recipient else None
         if require_recipient and (not selection.lock_target or not self._recipient_ready(selection)):
             return
+        # Der Handfolger darf auch während des Wartens auf den Arm-Lock keine weitere Fahrt anfangen.
+        motion = self._begin_handover(release_to=selection)
+        if motion is None:
+            return
 
         def release(a):
             # Der Arm kann noch eine Bewegung abschließen, während der Auftrag abgebrochen wird.
-            if selection is not None and not self._recipient_ready(selection):
+            if selection is not None and (motion.stopped.is_set() or not self._recipient_ready(selection)):
                 return
             log("Greifer auf, Arm in Ruhepose")
-            a.release()
+            if selection is None:
+                a.release()
+            elif a.release(handover_motion=motion) is False or not motion.opened.is_set():
+                return
             self.holding, self.arm = None, "home"
             self.manual_grip = False
 
@@ -1554,6 +1594,7 @@ MISSION_STATUS = {
     "FISTBUMP": "Bietet Fistbump an",
     "PICK": "Holt ein Werkzeug",
     "HANDOVER": "Übergabe läuft",
+    "WAIT_RECIPIENT": "Wartet auf dieselbe Person für die Übergabe",
     "RELEASE": "Legt das Werkzeug ab",
 }
 IDLE_STATUS = {
@@ -1570,7 +1611,7 @@ def operator_controls(robot, brain, commands_available):
     loose = ARMCAL["loose"]
     release = (getattr(robot, "manual_grip", False) or robot.holding is not None
                or arm in ("blocked", "holding", "handover", "fistbump")
-               or state in ("HANDOVER", "RELEASE", "FIST_WAIT", "FISTBUMP"))
+               or state in ("HANDOVER", "WAIT_RECIPIENT", "RELEASE", "FIST_WAIT", "FISTBUMP"))
     has_device = getattr(robot, "arm_dev", None) is not None
     torque_reason = (calibration_blocks(robot)["reset" if loose else "loose"] or "") if has_device else "Kein Arm verbunden."
     grip_reason = ""
@@ -1580,6 +1621,8 @@ def operator_controls(robot, brain, commands_available):
         grip_reason = "Kein Arm verbunden."
     elif loose:
         grip_reason = "Zum Greifen oder Loslassen die Motoren festsetzen."
+    elif state == "WAIT_RECIPIENT":
+        grip_reason = "Die Übergabe wartet auf dieselbe Person."
     elif brain.grip_pending or state == "RELEASE" or (state == "HANDOVER" and getattr(brain, "release_wanted", False)):
         grip_reason = "Greiferbefehl wird ausgeführt."
     elif state not in ("IDLE", "HANDOVER", "FIST_WAIT", "FISTBUMP"):
@@ -2080,7 +2123,7 @@ def calibration_blocks(robot):
                 physical = "Der Arm ist noch im Übergabe- oder Greifablauf."
         loose = "Motoren sind zur Handführung gelöst." if ARMCAL["loose"] else None
         vision_off = "Die Bilderkennung ist ausgeschaltet." if getattr(robot, "vision_mode", None) == "off" else None
-        measuring = "Der Werkzeugauftrag verwendet noch die Einmessung." if state in ("ALIGN", "PICK") else None
+        measuring = "Der Werkzeugauftrag verwendet noch die Einmessung." if state in ("ALIGN", "PICK", "WAIT_RECIPIENT") else None
         return {"save": moving or measuring, "position": moving or missing, "tools": vision_off,
                 "loose": physical or loose, "reset": physical or (None if loose else "Keine Handführung aktiv."),
                 "move_point": physical or loose, "auto": physical or loose, "grip": physical or loose or vision_off}
@@ -3241,10 +3284,21 @@ def _calibrate_front(robot, seconds):
     import vision
     raw, samples, end = [], [], time.monotonic() + seconds
     generation = robot._vision_generation
+    brain = getattr(robot, "vision_brain", None)
+    def waiting_for_recipient():
+        if brain is not None and brain.state == "WAIT_RECIPIENT":
+            CAL_STATUS["text"] = "Frontkalibrierung abgebrochen. Die Übergabe wartet auf dieselbe Person."
+            return True
+        return False
+
+    if waiting_for_recipient():
+        return
     print(f"{seconds} s: in 1,5–3 m Abstand langsam von ganz links nach ganz rechts gehen (gern auch zurück), "
           "sonst niemand im Bild.", flush=True)
     while time.monotonic() < end and robot._vision_generation == generation:
         time.sleep(0.15)
+        if waiting_for_recipient():
+            return
         view = robot.front_view
         if not view:
             continue
@@ -3270,6 +3324,8 @@ def _calibrate_front(robot, seconds):
         CAL_STATUS["text"] = "Kalibrierung abgebrochen: Erkennungsmodus geändert."
         return
     fit = fit_front(samples)
+    if waiting_for_recipient():
+        return
     if not fit:
         CAL_STATUS["text"] = f"Kalibrierung: zu wenig Messungen ({len(samples)}), nochmal"
         print(CAL_STATUS["text"], flush=True)

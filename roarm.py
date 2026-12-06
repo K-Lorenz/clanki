@@ -97,8 +97,10 @@ def find_port(exclude=()):
 
 class HandoverMotion:
     """Freigabe einer Übergabe bis zum Stopp. Nur der kurze Schreibvorgang wird mit dem Stopp synchronisiert."""
-    def __init__(self):
+    def __init__(self, *, allow_open=None):
         self.stopped = threading.Event()
+        self.opened = threading.Event()  # vollständiger, freigegebener Öffnungsbefehl auf der seriellen Leitung
+        self._allow_open = allow_open
         self._lock = threading.Lock()
 
     def cancel(self):
@@ -109,8 +111,14 @@ class HandoverMotion:
         with self._lock:
             if self.stopped.is_set():
                 return False
+            opens_jaw = cmd.get("T") == 106
+            if opens_jaw and (cmd.get("cmd") != GRIP_HALF or self.opened.is_set()
+                              or self._allow_open is None or not self._allow_open()):
+                return False
             if not write(cmd):
-                raise OSError("Übergabefahrt unvollständig an den Arm übertragen.")
+                raise OSError("Übergabebefehl unvollständig an den Arm übertragen.")
+            if opens_jaw:
+                self.opened.set()
             return True
 
 
@@ -368,6 +376,8 @@ class RoArm:
                 self._validate_jaw(cmd.get("cmd"))
                 if self._workspace.zones:
                     self._start_pose()
+                if handover_motion is not None:
+                    return handover_motion.write_if_active(self._write, cmd)
             elif op in (100, 102):
                 if self._workspace.zones:
                     raise MotionDenied("Gelenkfahrt bei aktiver Sperrzone gesperrt. Geprüftes XYZ-Ziel verwenden.")
@@ -481,10 +491,11 @@ class RoArm:
         """Motoren fest (True) oder locker (False): locker lässt sich der Arm von Hand führen."""
         self.send(T=210, cmd=1 if on else 0)
 
-    def grip(self, closed, wait=True, opening=GRIP_HALF):
+    def grip(self, closed, wait=True, opening=GRIP_HALF, *, handover_motion=None):
         target = GRIP_CLOSED if closed else opening
         with self._io_lock:
-            self.send(T=106, cmd=target, spd=0, acc=0)
+            if self.send(T=106, cmd=target, spd=0, acc=0, handover_motion=handover_motion) is False:
+                return False
             self.t = target
         if not wait:
             return
@@ -540,7 +551,7 @@ class RoArm:
     def handover(self, *, handover_motion=None):
         self.move(*HANDOVER, spd=SPEED_CARRY, handover_motion=handover_motion)
 
-    def rest(self):
+    def rest(self, *, confirm_open=False):
         """In die Ruhepose (aus dem Kamerabild). Greifer bleibt, wie er ist. Steht der Arm tief, erst senkrecht hoch:
         das Einklappen über Gelenkwinkel zieht den Greifer sonst unterwegs über den Tisch."""
         if self._workspace.zones:
@@ -554,6 +565,8 @@ class RoArm:
                 if here != above:
                     self.move(*above, spd=SPEED_CARRY)
                 self.move(*park, spd=SPEED_CARRY)
+                if confirm_open:
+                    self._confirm_release_pose(("x", "y", "z"), park, 5.0)
             return
         p = self.position()
         if p and p[2] < Z_ABOVE:
@@ -562,13 +575,27 @@ class RoArm:
         b, sh, el = REST
         self.send(T=102, base=b, shoulder=sh, elbow=el, hand=self.t, spd=0, acc=0)  # spd/acc 0 = so schnell es geht
         self.wait()
+        if confirm_open:
+            self._confirm_release_pose(("b", "s", "e"), REST, math.radians(1))
         self._feedback_stamp = None
         self.pos = None  # in Ruhepose: nicht über dem Tisch (die Werkzeugerkennung blendet dann keinen Arm aus)
 
-    def release(self):
-        self.grip(False, wait=False)
+    def _confirm_release_pose(self, axes, target, tolerance):
+        deadline = time.monotonic() + 1.5
+        while time.monotonic() < deadline:
+            fb = self.feedback() or {}
+            if (type(fb.get("t")) in (int, float) and abs(fb["t"] - GRIP_HALF) <= 0.12
+                    and all(type(fb.get(k)) in (int, float) and abs(fb[k] - want) <= tolerance
+                            for k, want in zip(axes, target))):
+                return
+            time.sleep(0.1)
+        raise MotionDenied("Offene Backen und Ruhepose nach der Übergabe nicht bestätigt.")
+
+    def release(self, *, handover_motion=None):
+        if self.grip(False, wait=False, handover_motion=handover_motion) is False:
+            return False
         time.sleep(0.25)  # erst loslassen, dann wegziehen
-        self.rest()
+        self.rest(confirm_open=handover_motion is not None)
 
     def close(self):
         self.s.close()

@@ -54,12 +54,24 @@ class BrainFaceTests(unittest.TestCase):
             delivery,
         )
         self.assertEqual(self.robot.holding, "pliers")
+        recipient = self.robot.person_pos.copy()
+        self.robot.person_pos = [30.0, 30.0]
+        self.advance(.2)
+        self.assertEqual(self.brain.state, "WAIT_RECIPIENT")
+        self.assertEqual(self.brain.cmd, (0, 0))
+        self.assertEqual(self.robot.holding, "pliers")
+        self.robot.person_pos = recipient
+        self.advance(2)
+        self.assertEqual(self.brain.state, "HANDOVER")
+        self.assertIsNotNone(self.brain.offered)
         self.brain.release()
         self.advance(0.25)
         self.assertEqual(self.brain.face, "holding")
         self.assertEqual(self.robot.holding, "pliers")
-        release = self.advance(8, until="idle")
-        self.assertTrue({"releasing", "happy", "idle"}.issubset(release), release)
+        release = self.advance(8, until="reverse")
+        self.assertTrue({"releasing", "happy", "reverse"}.issubset(release), release)
+        self.assertEqual(self.brain.state, "FOLLOW")
+        self.assertTrue(self.robot.handover_opened() and self.robot.has_locked_recipient())
         self.assertIsNone(self.robot.holding)
 
     def test_following_shows_reverse_only_with_measured_clearance(self):
@@ -177,7 +189,16 @@ class BrainFaceTests(unittest.TestCase):
         self.assertEqual(self.brain.face, "idle")
 
         self.robot.person_pos = [30.0, 30.0]
-        self.brain.bring("pliers")  # ohne Empfänger endet die strikte Übergabesuche
+        self.brain.set_follow_settings(search_angle=15)
+        self.brain.bring("pliers")
+        self.assertEqual(self.advance(20), {"searching"})
+        self.assertEqual(self.brain.state, "FIND_PERSON")
+        self.assertEqual(self.brain.cmd, (0, 0))
+        self.robot.person_pos = [self.robot.x + 2.5, self.robot.y]
+        self.advance(.1)
+        self.assertEqual(self.brain.state, "DRIVE")
+        self.assertTrue(self.robot.has_locked_recipient())
+        self.robot.person_pos = [30.0, 30.0]
         self.assertIn("disappointed", self.advance(20, until="disappointed"))
         self.advance(5)
         self.assertEqual(self.brain.face, "idle")
@@ -218,6 +239,10 @@ class BrainFaceTests(unittest.TestCase):
         self.assertIn("holding", self.advance(6, until="holding"))
         self.brain.release()
         self.advance(7)
+        self.assertEqual(self.brain.state, "FOLLOW")
+        self.assertEqual(self.brain.face, "reverse")
+        self.brain.stop()
+        self.advance(2)
         self.assertEqual(self.brain.face, "listening")
         self.brain.set_listening(False)
         self.assertEqual(self.brain.face, "idle")
