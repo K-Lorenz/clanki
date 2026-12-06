@@ -1533,6 +1533,9 @@ def greifen_bild(robot):
         to_px = lambda x, y: tuple(int(v) for v in greifen._abbilden(Hi, [(x, y)])[0])
         if GREIFEN["roh"]:
             cv2.circle(img, to_px(*GREIFEN["roh"][:2]), 8, (255, 0, 255), 3)
+        for i, g in enumerate(e.griffe):  # Kalibriergriffe (blau)
+            cv2.circle(img, to_px(*g[:2]), 6, (255, 120, 0), -1)
+            cv2.putText(img, f"G{i + 1}", to_px(g[0] + 8, g[1]), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 120, 0), 2)
         if robot.arm_dev is not None and robot.arm_dev.loose and (p := robot.arm_dev.position()):
             cv2.drawMarker(img, to_px(*p[:2]), (255, 255, 0), cv2.MARKER_TILTED_CROSS, 26, 3)
     return cv2.imencode(".jpg", img)[1].tobytes()
@@ -1543,7 +1546,7 @@ def greifen_status(robot):
     return {"msg": GREIFEN["msg"], "locker": robot.arm_dev is not None and robot.arm_dev.loose,
             "laeuft": robot.calibrating, "fertig": e.fertig, "versatz": e.versatz,
             "punkte": [round(f, 1) for f in e.fehler] if e.fehler else [None] * len(e.punkte),
-            "px": GREIFEN["px"], "werkzeug": GREIFEN["werkzeug"], "griffe": len(GREIFEN["griffe"]),
+            "px": GREIFEN["px"], "werkzeug": GREIFEN["werkzeug"], "griffe": len(e.griffe),
             "werkzeuge": sorted({d["name"] for d in robot.table_dets if d["name"] in TOOLS}),
             "test": GREIFEN["test"], "bilder": [label for label, _ in GREIFEN["bilder"]],
             "arm": robot.arm, "haelt": robot.holding, "manuell": getattr(robot, "manual_grip", False),
@@ -1634,7 +1637,7 @@ def greifen_aktion(robot, brain, action, data):
         return "Alle Punkte gelöscht. Neu einmessen."
     if action == "griffe_weg":
         GREIFEN.update(roh=None, griffe=[])
-        e.versatz = [0.0, 0.0, greifen.HOEHE]
+        e.versatz, e.griffe = [0.0, 0.0, greifen.HOEHE], []
         _speichern(robot, e)
         return "Geführte Griffe und gespeicherter Versatz verworfen. Neu: zeigen, Arm locker, führen, Greifen."
     if action == "fest":
@@ -1705,7 +1708,8 @@ def greifen_aktion(robot, brain, action, data):
                         return (f"Nicht übernommen: Greifer steht {entlang:+.0f} mm entlang, {quer:+.0f} mm quer, "
                                 f"{hoehe:.0f} mm über dem Tisch – zu weit vom lila Kreis. Richtiges Werkzeug? "
                                 f"Arm ist fest; neu „zeigen“ (Arm aus dem Bild) und nochmal führen.")
-                    GREIFEN["griffe"].append((GREIFEN["roh"], p))
+                    e.griff_dazu(GREIFEN["roh"], p)
+                    _speichern(robot, e)
                     # sichtbar zupacken und probehalber anheben, dann wieder ablegen
                     arm.grip(True)
                     arm.move(p[0], p[1], p[2] + roarm.LIFT_MM, spd=roarm.SPEED_LIFT)
@@ -1717,18 +1721,12 @@ def greifen_aktion(robot, brain, action, data):
             finally:
                 robot.calibrating = False
             GREIFEN["roh"] = None
-            n = len(GREIFEN["griffe"])
-            gemerkt = (f"Griff {n}/{greifen.ANZAHL_GRIFFE} gemerkt ({entlang:+.0f} mm entlang, {quer:+.0f} mm quer, "
-                       f"{hoehe:.0f} mm über dem Tisch, beim Anheben {'gehalten' if held else 'NICHT gehalten'}).")
-            if n < greifen.ANZAHL_GRIFFE:
-                return gemerkt + " Werkzeug woanders hinlegen, „zeigen“, Arm locker, führen, Greifen."
-            e.versatz, streuung = e.versatz_aus(GREIFEN["griffe"])
-            GREIFEN["griffe"] = []
-            _speichern(robot, e)
-            quer, entlang, hoehe = e.versatz
-            return (f"Versatz gespeichert: quer {quer:+.1f}, entlang {entlang:+.1f} mm, Höhe {hoehe:.1f} mm über dem "
-                    f"Tisch. Streuung {streuung:.1f} mm" + (" – zu groß, Punkte prüfen und neu führen." if
-                                                           streuung > greifen.GUT_MM else "."))
+            n = len(robot.greifen.griffe)
+            return (f"Kalibriergriff {n} gespeichert ({entlang:+.0f} mm entlang, {quer:+.0f} mm quer, {hoehe:.0f} mm "
+                    f"über dem Tisch, beim Anheben {'gehalten' if held else 'NICHT gehalten'}). "
+                    + (f"Empfohlen {greifen.ANZAHL_GRIFFE}, über den Tisch verteilt: Werkzeug woanders hinlegen, "
+                       f"„zeigen“, Arm locker, führen, Greifen." if n < greifen.ANZAHL_GRIFFE else
+                       "Gilt sofort: der Versatz kommt jetzt von den nächstgelegenen Kalibriergriffen."))
         if action == "anfahren":
             if not e.punkte:
                 return "Keine Punkte eingemessen."
@@ -1762,7 +1760,7 @@ def greifen_aktion(robot, brain, action, data):
                 return f"{name} gerade nicht erkannt."
             if robot.grasp_problem(name) == "wide":
                 return f"{name}: zu breit für den Greifer."
-            test = GREIFEN["test"] = {"werkzeug": name, "versatz": e.versatz, "greifpunkt": None, "ziel": None,
+            test = GREIFEN["test"] = {"werkzeug": name, "versatz": None, "greifpunkt": None, "ziel": None,
                                       "arm_unten": None, "gehalten": None, "drehungen": []}
             GREIFEN["bilder"] = []
             stamp = time.strftime("%Y%m%d-%H%M%S")
@@ -1818,6 +1816,7 @@ def greifen_aktion(robot, brain, action, data):
                         roh = e.roh(pos[0] * 1000, pos[1] * 1000)
                         target = e.ziel(pos[0] * 1000, pos[1] * 1000)
                         test["greifpunkt"], test["ziel"] = [round(v, 1) for v in roh], [round(v, 1) for v in target]
+                        test["versatz"] = [round(v, 1) for v in e.versatz_bei(*roh[:2])]
                         ablage = target
                         if data.get("umsetzen"):  # Serie: woanders ablegen, jeder Versuch an einer neuen Stelle
                             import random
@@ -1838,8 +1837,8 @@ def greifen_aktion(robot, brain, action, data):
                         d = f"{math.dist(test['arm_unten'][:2], target[:2]):.0f} mm"
                     gedreht = f"{len(test['drehungen'])}× gedreht {test['drehungen']}; " if test["drehungen"] else ""
                     GREIFEN["msg"] = (f"Greiftest {name}: {gedreht}Greifpunkt x {roh[0]:.0f} / y {roh[1]:.0f}, Tisch z "
-                                      f"{roh[2]:.0f}; Versatz quer {e.versatz[0]:+.0f} / entlang {e.versatz[1]:+.0f} / "
-                                      f"Höhe {e.versatz[2]:.0f} → Ziel x {target[0]:.0f} / y {target[1]:.0f} / z "
+                                      f"{roh[2]:.0f}; Versatz hier quer {test['versatz'][0]:+.0f} / entlang "
+                                      f"{test['versatz'][1]:+.0f} / Höhe {test['versatz'][2]:.0f} → Ziel x {target[0]:.0f} / y {target[1]:.0f} / z "
                                       f"{target[2]:.0f} mm; Arm unten {d} vom Ziel (nachkorrigiert um "
                                       f"{test['korrektur']} mm); " + ("gehalten." if ok else "daneben (Greifer ganz zu)."))
                     log(GREIFEN["msg"])
@@ -1889,9 +1888,10 @@ anklicken. Rote Punkte (Restfehler über 5 mm) neu messen.</p>
 <details open><summary><strong>Greifpunkt festlegen</strong></summary>
 <p class=hint>Werkzeug wählen, „zeigen“, oben „Greifpunkt“ wählen und im Bild auf die Stelle klicken, an der gegriffen
 werden soll (z. B. Ratsche: am Griff). Gilt ab sofort für Greiftest und Aufträge.</p></details>
-<details open><summary><strong>2 · Drei geführte Griffe</strong></summary>
+<details open><summary><strong>2 · Kalibriergriffe (5, über den Tisch verteilt)</strong></summary>
 <p class=hint>Werkzeug hinlegen, „zeigen“: lila Kreis = Clankis Greifpunkt. Arm festhalten, „Arm locker“, Greifer so
-hinführen, wie er das Werkzeug dort greifen soll, „Greifen“. Dreimal, jedes Mal woanders hingelegt.</p>
+hinführen, wie er das Werkzeug dort greifen soll, „Greifen“. Jeder Griff zählt sofort (blaue Punkte G1…); der
+Versatz an einer Stelle kommt von den nächstgelegenen Griffen. Ein neuer Griff an fast derselben Stelle ersetzt den alten.</p>
 <div class=actions><select id=werkzeug>{tools}</select><button class=secondary data-a=zeigen>zeigen</button>
 <button data-a=locker>Arm locker</button><button data-a=greifen>Greifen</button></div>
 <div class=actions><button class="secondary outline" data-a=griffe_weg>Griffe und Versatz verwerfen</button></div></details>
@@ -1908,13 +1908,14 @@ function show(s) {{
   msg.hidden = !s.msg;
   const p = s.punkte.map((f, i) => `${{i + 1}}: ${{f === null ? "–" : f + " mm"}}`).join(" · ");
   info.textContent = `${{s.fertig ? "Eingemessen" : "Nicht eingemessen"}} · Punkte ${{p || "keine"}} · Versatz quer ` +
-    `${{s.versatz[0]}} / entlang ${{s.versatz[1]}} / Höhe ${{s.versatz[2]}} mm · Griffe ${{s.griffe}}/3` +
+    `${{s.versatz[0]}} / entlang ${{s.versatz[1]}} / Höhe ${{s.versatz[2]}} mm (Mittel) · Kalibriergriffe ${{s.griffe}}/5` +
     (s.locker ? " · Motoren LOCKER" : "") + (s.laeuft ? " · Arm fährt" : "") +
     (s.werkzeuge.length ? " · erkannt: " + s.werkzeuge.join(", ") : "");
   testwerte.hidden = !s.test;
-  if (s.test) testwerte.textContent = `Greiftest ${{s.test.werkzeug}}\nGreifpunkt (lila)  x/y/Tisch-z: ${{s.test.greifpunkt.join(" / ")}} mm\n` +
-    `Versatz quer/entlang/Höhe: ${{s.test.versatz.join(" / ")}} mm\nZielbefehl (rot)   x/y/z: ${{s.test.ziel.join(" / ")}} mm\n` +
-    `Arm unten gemeldet x/y/z: ${{s.test.arm_unten ? s.test.arm_unten.join(" / ") : "–"}} mm\n` +
+  const j = v => v ? v.join(" / ") : "–";
+  if (s.test) testwerte.textContent = `Greiftest ${{s.test.werkzeug}}\nGreifpunkt (lila)  x/y/Tisch-z: ${{j(s.test.greifpunkt)}} mm\n` +
+    `Versatz hier quer/entlang/Höhe: ${{j(s.test.versatz)}} mm\nZielbefehl (rot)   x/y/z: ${{j(s.test.ziel)}} mm\n` +
+    `Arm unten gemeldet x/y/z: ${{j(s.test.arm_unten)}} mm\nGedreht: ${{(s.test.drehungen || []).map(d => d.join("°→") + "°").join(", ") || "–"}}\n` +
     `gehalten: ${{s.test.gehalten === null ? "läuft …" : s.test.gehalten ? "ja" : "nein"}}`;
   if (testbilder.children.length !== s.bilder.length)
     testbilder.innerHTML = s.bilder.map((l, i) => `<figure><img src="/greifen/bild/${{i}}.jpg?t=${{Date.now()}}"><figcaption>${{i + 1}}. ${{l}}</figcaption></figure>`).join("");
