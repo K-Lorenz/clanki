@@ -57,6 +57,54 @@ test('turn and drive advance the simulated pose, and stop holds the reached posi
   for (const degrees of [0, -20, 361, '45']) assert.equal(sim.invoke('turn',{direction:'left',degrees}).ok,false);
 });
 
+test('come and bring greet the person once on acquisition, then show movement', t => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  t.mock.timers.enable({apis:['setInterval','setTimeout']});
+  const step = ms => { now += ms; t.mock.timers.tick(ms); };
+  for (const [command, args, afterApproach] of [
+    ['come_here', {}, 'excited'], ['bring_tool', {tool:'ratchet'}, 'picking'],
+  ]) {
+    const emotes = [];
+    const sim = createSimulator({onEvent: event => {
+      if (event.type === 'emote') emotes.push([event.emote, event.cue]);
+    }});
+    t.after(() => sim.dispose());
+    assert.ok(sim.invoke(command, args).ok);
+    step(700);
+    assert.equal(sim.snapshot().phase, 'person_found');
+    assert.equal(sim.snapshot().emote, 'happy');
+    step(800);
+    assert.deepEqual(emotes, [['searching', null], ['happy', 'happy'], ['forward', null]]);
+    step(550);
+    assert.equal(sim.snapshot().emote, afterApproach);
+    sim.dispose();
+  }
+});
+
+test('stop cancels the approach before and after the person is found', t => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  t.mock.timers.enable({apis:['setInterval','setTimeout']});
+  const step = ms => { now += ms; t.mock.timers.tick(ms); };
+  for (const elapsed of [300, 700]) {
+    const emotes = [];
+    const sim = createSimulator({onEvent: event => {
+      if (event.type === 'emote') emotes.push(event.emote);
+    }});
+    t.after(() => sim.dispose());
+    sim.invoke('come_here');
+    step(elapsed);
+    sim.stop();
+    assert.equal(sim.snapshot().emote, 'stopped');
+    step(5000);
+    assert.equal(sim.snapshot().running, false);
+    assert.equal(emotes.filter(clip => clip === 'happy').length, elapsed < 700 ? 0 : 1);
+    assert.ok(!emotes.includes('forward'));
+    sim.dispose();
+  }
+});
+
 test('light and fistbump expressions and tool delivery use a fixed tabletop', t => {
   let now = 0;
   t.mock.method(performance, 'now', () => now);

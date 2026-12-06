@@ -191,7 +191,8 @@ export function createSimulator({ onChange = () => {}, onEvent = () => {}, onCom
 
   const approach = () => [
     stage("searching", "searching", 700, "Clanki sucht die Person."),
-    stage("driving", "forward", 1350, "Clanki fährt zur Person."),
+    stage("person_found", "happy", 800, "Clanki hat die Person gefunden und fährt auf sie zu."),
+    stage("driving", "forward", 550, "Clanki fährt zur Person."),
   ];
 
   function alignmentStages(tools, tolerance) {
