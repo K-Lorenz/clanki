@@ -1811,6 +1811,10 @@ def greifen_aktion(robot, brain, action, data):
             p = arm.position()
             if p is None:
                 return "Arm antwortet nicht."
+            if (weg := math.dist(p, GREIFEN["hand_schaetzung"])) > greifen.HAND_MAX_ABWEICHUNG:
+                GREIFEN["hand_schaetzung"] = None
+                return (f"Nicht übernommen: Clankis Schätzung lag {weg / 10:.0f} cm daneben – da hat er wohl etwas anderes "
+                        f"für die Hand gehalten. Arm aus dem Bild, nochmal „Hand merken“.")
             e.hand.append([*GREIFEN["hand_schaetzung"], *(round(v, 1) for v in p)])
             GREIFEN["hand_schaetzung"] = None
             _speichern(robot, e)

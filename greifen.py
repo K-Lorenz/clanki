@@ -26,6 +26,8 @@ LOCK = threading.RLock()  # Einmessung lesen/schreiben und Bedienhandlungen am A
 MIN_PUNKTE = 4        # weniger: keine Homographie
 GUT_MM = 5.0          # Kalibrierknopf: Restfehler je Punkt darüber = rot, neu messen
 MAX_SCHRAEG = 45.0    # Kalibrierknopf: Grad zwischen Werkzeugachse und Armrichtung, bis zu denen gegriffen wird
+HAND_MAX_ABWEICHUNG = 250.0  # Kalibrierknopf: mm; weiter daneben ist die Schätzung beim Einmessen Unsinn (andere Person, Ding)
+HAND_MAX_KORREKTUR = 200.0   # Kalibrierknopf: mm; größere Korrekturen werden begrenzt
 SPERR_ABSTAND = 15.0  # Kalibrierknopf: mm Sicherheitsabstand rund um (und über) jede Sperrzone
 SPERR_SCHRITT = 5.0   # mm: so dicht wird eine Fahrstrecke gegen die Zonen geprüft
 MAX_OEFFNUNG = 60.0   # Kalibrierknopf: mm Öffnungsweite des Greifers
@@ -115,8 +117,13 @@ class Einmessung:
         if not self.hand:
             return [0.0, 0.0, 0.0], 0.0
         d = np.array([p[3:6] for p in self.hand]) - np.array([p[0:3] for p in self.hand])
+        d = d[np.linalg.norm(d, axis=1) <= HAND_MAX_ABWEICHUNG]  # alte Ausreißer zählen nicht
+        if not len(d):
+            return [0.0, 0.0, 0.0], 0.0
         mittel = d.mean(0)
-        return [round(float(v), 1) for v in mittel], float(np.linalg.norm(d - mittel, axis=1).max())
+        if (n := float(np.linalg.norm(mittel))) > HAND_MAX_KORREKTUR:
+            mittel *= HAND_MAX_KORREKTUR / n
+        return [round(float(v), 1) for v in mittel], float(np.linalg.norm(d - d.mean(0), axis=1).max())
 
     def H_m(self):
         """Pixel -> Arm in Metern (für vision.to_table)."""
@@ -426,6 +433,8 @@ def selftest():
     hv, st = hand.hand_versatz()
     assert hv == [21.0, 9.0, -9.0] and st < 2, (hv, st)
     assert Einmessung().hand_versatz() == ([0.0, 0.0, 0.0], 0.0)
+    unsinn = Einmessung({"hand": [[-1842, 2279, -254, -140, 356, 333], [300, 0, 100, 320, 10, 90]]})
+    assert unsinn.hand_versatz()[0] == [20.0, 10.0, -10.0]  # 2-m-Ausreißer zählt nicht
     import cv2
     bild = np.full((720, 1280, 3), 225, np.uint8)
     for pu, pv in [(400, 100), (900, 620), (640, 360)]:
