@@ -1,0 +1,132 @@
+CLANKI 60 MM WHEEL HOLDER WITH PRINTED PLAIN JOURNALS
+
+This module mounts below a flat edge of the chassis. Two printed cheeks
+support a continuous printed axle. The wheel fits the hexagonal middle of
+that axle. A sliding drive dog couples it to the servo's metal horn, letting
+the wheel load pass from axle to cheeks, roof and chassis. The servo and
+drive dog transmit torque. Use the existing 60 mm TPU tire.
+
+Start with one corner. This version is for fit and light rolling trials.
+Its load capacity, wear life and retention have not been established for a
+20 kg robot.
+
+PARTS PER CORNER
+
+  - One chassis_roof_x1 and two journal_cheek_x2 prints.
+  - Eight spring_keeper_key_x8 prints. Two attach roof to chassis, four
+    hold the two cheeks and two hold the servo cradle.
+  - One wheel_60mm_hex_core_x1 and one wheel_60mm_tire_TPU from the
+    original wheel set. The former direct-mount wheel core has a different
+    center and cannot engage this axle.
+  - One printed_axle_D16_AF17_x1, one axle_snap_clip_x1 and one
+    C044_horn_dog_receiver_x1.
+  - One servo_holder, one servo_tail_strap and two servo strap wedges.
+  - The C044 servo with its supplied driven metal horn, central horn
+    retainer and four matching short M3 machine screws for the horn disk.
+    The remaining holder hardware is printed.
+
+PRINT AND CHECK FIT
+
+Keep the supplied print orientations. Start with a 0.4 mm nozzle and
+0.20 mm layers. For the structural parts, use PETG for an initial fit
+prototype or suitably printed nylon, with at least six perimeters. Use
+PETG or nylon for the flexing clip and keys. Print the tire in TPU, with
+TPU 95A as a starting point. Use the profiles appropriate to your machine.
+
+All 16 new STLs sliced in PrusaSlicer at 0.20 mm with a 0.4 mm nozzle and
+supports disabled. The axle used a 4 mm brim. A CAD clearance check covered
+the installed keys and the axle at six angles, centered and shifted upward
+0.24 mm in the journal bores. Printed fit and key retention still need a test.
+
+Print the 16.60 mm journal test ring and the Ø16 mm axle before the full
+holder. The keeper side of the axle should rotate freely in each ring
+through a full turn. Check the inboard journal too. Try 16.40 or 16.80 mm
+if necessary and choose the smallest bore that rotates freely. Regenerate
+the cheeks with build_slip.py --journal-bore followed by that diameter.
+Remove burrs and seam ridges carefully. Avoid forcing, hammering or
+enlarging a tight ring while the axle is installed.
+
+Fit the wheel onto the axle's 17 mm across-flats section by hand. It should
+sit between the cheeks with a small side gap. Make sure both cheek bores
+line up without relying on the servo to pull them into alignment.
+
+CHECK THE SUPPLIED HORN SCREWS
+
+Use the toothed metal horn that locks onto the powered C044 output. The
+receiver plate takes four M3 machine screws on a 14 mm pitch circle. Measure
+the screw under its head. A 5.0 mm screw through the default 2.8 mm seat
+protrudes about 2.2 mm into a nominal 2.5 mm horn flange. Check against the
+actual metal horn. The screw heads should seat fully. The tips should clamp
+securely without bottoming or projecting far enough to touch the servo.
+The central screw stays in the horn and remains accessible through the
+receiver opening. Use the flat face of the horn against the receiver.
+
+Use the seat gauges to check screw fit before final installation. The
+default receiver uses the 2.8 mm seat. The 3.2 mm gauge shows the effect of
+a deeper seat dimension. Use that result only with a receiver made to the
+same seat dimension, generated with build_slip.py --screw-seat 3.2. Use
+blunt M3 machine screws with heads up to 5.6 mm wide and 3 mm high for the
+modeled clearance. Keep the pointed screws out of the horn threads.
+
+ASSEMBLE THE MODULE ON THE BENCH
+
+1. Seat the servo case in the cradle from behind the opening and keep its
+   cable clear. Slide the printed strap over the two rear posts. Press the
+   narrow end of each printed wedge into its post until the strap holds the
+   case snugly. An optional thin TPU pad can take up minor play.
+   Ensure the strap grips without deforming the case.
+2. Fit the driven horn with its central retainer. Screw the receiver plate
+   to the horn with the slot facing the wheel. Check the rear of the screws
+   and confirm there is clearance around the receiver inside the cradle.
+3. Fit the TPU tire to the new wheel. Place the wheel and both cheeks on
+   the axle while the cheeks are loose. The small thrust pads on both cheeks
+   face the wheel. Snap the C-shaped clip fully into the groove at the outer
+   tip of the shaft. Check that the clip retains the axle and can rotate
+   clear of the cheek. The hexagonal axle middle stays between the cheeks.
+   Verify free rotation through a full turn while the servo is uncoupled.
+4. With the roof off the chassis, align the drive dog with the horn slot.
+   Bring the cradle and the assembled wheel/cheeks together into the roof
+   slots. Keep the dog engaged as you seat the tenon shoulders against the
+   roof. Fit two keeper keys per cheek from the outboard side, and two for
+   the cradle from the inboard side. The split ends must emerge and latch.
+   Check the keys by pulling gently on them.
+5. With power off, confirm the face of the axle clears the receiver, the
+   dog has a little axial freedom, and the wheel clears both cheeks. Check
+   the clearance again while pushing the axle up gently in the direction
+   in which the floor loads it. If the coupled wheel resists turning, use
+   the low-speed test to check a full revolution and avoid forcing the servo.
+
+FIT THE ROOF TO THE CHASSIS
+
+The default roof fits a nominal 4 mm deck. Measure your deck first and use
+build_slip.py --deck-thickness with the measured thickness if needed. The
+printed frame template gives the slot spacing and the reference edge. Place
+its outboard edge at the actual deck edge. There should be clear space
+outside that edge for the entire servo, wheel and keeper assembly.
+
+Make two rectangular slots in the chassis. Each is 8.7 mm across the chassis
+by 12.7 mm in the direction of travel. Both centers sit 15 mm inboard of the
+deck edge, 38 mm apart in the direction of travel. Check that the deck is
+strong and flat around both slots. Mount the roof beneath the deck, bring
+its tabs through the slots and seat the roof's broad surface against the
+underside. Insert the last two keeper keys and verify they fully latch.
+Keep clearance over all keys so you can inspect and release them.
+
+LOW-LOAD TEST
+
+Verify the clip and all eight latches at each corner. Keep cables and fingers
+away from the rotating wheel and coupling. Check clearances at the chassis,
+cradle and tire. With the wheel off the floor, run it slowly and listen for
+binding. For the first floor trial, keep the load low and monitor current,
+play and heat. Stop if the journals bind, produce dust or grow loose, or if
+the axle clip or any keeper moves. Recheck after each short test.
+
+A centered, evenly loaded 20 kg robot puts about 49 N on one wheel and
+about 25 N on each cheek before bumps or turns. The printed journals add
+sliding friction and can wear or creep. With an illustrative friction
+coefficient of 0.2 to 0.4, the two journals together would consume about
+0.08 to 0.16 N m of torque at that wheel load. Actual friction and load
+capacity depend on the material, print, alignment and wear.
+
+Feetech horn drawing (page 7):
+https://files.seeedstudio.com/products/Feetech/101090141_Feetech_ST-3215-C044_Datasheet.pdf#page=7

@@ -1,0 +1,205 @@
+STS3215-C044 PRINTABLE WHEEL PROTOTYPES
+
+Four sizes: 60, 80, 100 and 120 mm overall diameter, including TPU tread.
+All are 24 mm wide. Start with 60 or 80 mm wheels for the greatest drive force.
+These are physically unvalidated prototypes, with no established 20 kg load
+rating. Direct-to-horn wheels are for low-load bench trials until independent
+wheel-axle bearings are provided. The bearing supports are not included.
+
+YOUR PHOTOS AND INTENDED USE
+
+Your stated use is slow driving on a smooth indoor floor, with approximately
+20 kg total robot mass. That is more favorable than carpet, slopes or steps,
+but it does not establish an allowable load on the servo bearings.
+
+The photographed packaging identifies ST-3215-C044 and explicitly gives:
+  - Size A 45.22 mm, B 24.7 mm, C 35 mm (the stated servo size).
+  - Torque 12.5 kgf.cm at 6.0 V; 16 kgf.cm at 7.4 V.
+  - Speed 0.137 s/60 degrees at 6.0 V; 0.116 s/60 degrees at 7.4 V.
+  - Digital-packet command signal.
+The 7.4 V speed corresponds to approximately 86 rpm unloaded. The packaging
+torque is consistent with the lower maximum/stall rating, not a 16 kg payload.
+It does not specify continuous torque or an allowable shaft-bearing load.
+
+The ruler photo supports a roughly 20 mm round horn, four holes at 90 degrees
+on roughly a 14 mm pitch circle, and a roughly 9 mm raised center boss. These
+are approximate photo inferences, not caliper measurements. The drawing's
+19.95 mm horn envelope, M3 threads, 25T spline and exact thickness are nominal
+manufacturer dimensions, not facts measured from this photograph. The photo
+cannot resolve the spline teeth or confirm that this is the driven horn.
+
+FILES AND QUANTITIES
+
+STL files use millimeters. For one robot, print FOUR cores and FOUR matching
+tires of ONE diameter. Do not mix wheel diameters on the four-drive chassis.
+The four horn-fit files are alternative small samples, not wheel components.
+Start with the 20.25 mm sample and try adjacent sizes if needed.
+
+parametric_wheel.scad is editable in OpenSCAD: select part="core", "tire" or
+"coupon" and export that part separately. The default "assembly" is a visual
+preview with intentional tire interference, not a single-material print.
+Change wheel_d for size and horn_pocket_d for the measured fit. The mesh
+generator Python file has independent constants; editing the SCAD does not
+change the previously generated STLs. mesh_validation.json records mesh
+checks only, not slicer or physical tests.
+
+1. CHECK THE HORN BEFORE PRINTING FOUR WHEELS
+
+The wheel bolts to a purchased compatible metal horn; it has no printed spline.
+The nominal servo output is 25 teeth / 5.9 mm, but tooth count alone does not
+guarantee another manufacturer's horn will fit.
+
+The default interface follows the selected Feetech driven metal-horn drawing:
+  - Four 3.4 mm clearance holes, equally spaced on a 14 mm pitch-circle diameter.
+  - Rear centering pocket: 20.25 mm diameter, 0.6 mm deep.
+  - Pocket allowance: 19.95 mm horn envelope plus 0.30 mm diametral clearance.
+  - Central screwdriver/retaining-screw access hole: 7 mm diameter.
+
+This pattern does not fit every supplied arm or disc. Confirm the four-hole
+pattern, horn envelope, protruding boss and screw threads against your parts.
+The pitch-circle diameter is the distance between opposite hole centers.
+Use the DRIVEN horn with internal spline teeth matching the powered shaft;
+the smooth-bore passive/idler horn is not a drive coupling. The wheel mates
+to the flat horn face, with the raised center boss toward the servo. The
+7 mm access opening cannot clear the 9 mm boss if assembled backward.
+
+PRINT A FIT COUPON FIRST. Four 6.5 mm-thick coupons provide pocket diameters
+20.15, 20.25, 20.35 and 20.45 mm. Choose the smallest pocket that seats fully
+without force after removing burrs. Check centering, all four bolts and access
+to the servo's retaining screw. A good pocket fit cannot correct a wrong hole
+pattern. Change the CAD parameters before full printing if your horn differs.
+
+2. PRINT SETTINGS AND TIRE FIT
+
+Import the STLs in millimeters and keep their original orientation. The
+rear face of each core and fit coupon goes on the bed with the horn pocket
+facing down. The TPU tire lies flat with its axle vertical. Use your printer
+and material profiles for temperatures, cooling and extrusion settings.
+
+Core and fit coupon. Start with PETG, a 0.4 mm nozzle, 0.20 mm first and
+regular layers, six perimeters and 60% rectilinear infill. The CAD core has
+a 6.5 mm web and eight reinforcing ribs. Use bed-only supports under the
+horn pocket. In PrusaSlicer, use snug supports, a 45-degree threshold and
+0.15 mm top contact Z distance. Turn off "Don't support bridges" so the
+slicer places a support interface under the pocket. The same settings on
+the coupon and the core give a more representative fit test.
+
+Remove the pocket support, then check that the horn sits flat without
+rocking. Inspect the thin pocket lip and clean the four bolt holes if needed.
+Use elephant foot compensation as appropriate for your printer. Avoid
+rounding out the centering wall when removing burrs.
+
+Tire. Start with TPU 95A, the same nozzle and layer heights, four perimeters
+and 40% infill. Slice without supports. The tire has approximately 3 mm
+radial material including 0.8 mm tread. The tread edges taper over 1.2 mm of
+print height. Two retaining grooves help locate the tire on the core.
+The initial diametral interference is 0.4 mm. This is a fit guess requiring
+testing with your printer and TPU, not a guaranteed press fit.
+
+All 12 released STLs sliced in PrusaSlicer 2.9.4 at 0.20 mm layer height with
+a 0.4 mm nozzle and the geometry settings above. The cores and coupons had
+support toolpaths only under the horn pocket. All four tires sliced with
+supports off. Physical print quality, fit and load capacity require testing.
+
+Print one core and tire first. Fit the tire evenly and check that it seats
+properly at both retaining grooves. Rotate it by hand to check concentricity.
+Adjust tire interference if it is loose or requires excessive stretching.
+Do not use a loose tire: it can walk off the rim during a turn. Inspect the
+grooves and hub for cracks before printing the remaining three assemblies.
+
+3. HARDWARE AND ASSEMBLY
+
+Use four wheel-to-horn screws per wheel. The 3.4 mm holes suit M3 clearance,
+but the horn's actual thread must be checked before selecting the screws.
+The default metal-horn plate is approximately 2.5 mm thick.
+
+The 0.6 mm pocket leaves about 5.9 mm of mounting web. An M3x8 screw therefore
+has approximately 2.1 mm engagement in the horn, without a washer. Verify this
+on the actual assembly: washers reduce engagement, and horn thickness and
+thread depth vary. A screw must clamp the wheel without bottoming, protruding
+into the servo case, or rubbing as the wheel rotates. Change screw length
+where necessary. Tighten the four screws gradually in a diagonal sequence.
+
+The servo's central M3x6 retaining screw is a separate fastener; it is not
+one of the four wheel mounting screws. Retain the horn using the appropriate
+manufacturer-specified screw, and check its engagement and seating. Maintain
+access through the central hole. Avoid adhesive or assembly methods that
+prevent inspection and retightening.
+
+Mount the servo securely to the chassis. Independent bearings must carry
+the wheel loads for the loaded robot, with an aligned drive arrangement
+transmitting torque from the servo. Simply adding a wheel to the horn leaves
+the robot's weight acting on the servo bearings. The printed wheel does not
+provide an independently supported axle.
+
+4. WHAT FOUR SERVOS CAN MOVE
+
+Calculations assume 20 kg TOTAL robot mass, equal loading, all four wheels
+driven, 7.4 V operation, and conservative per-servo rated torque of 5.2 kgf.cm
+(0.510 N.m). This is torque, not a mass the servo can carry.
+
+Overall diameter    Total force at rated torque    No-load ground speed
+60 mm               68.0 N                         0.27 m/s
+80 mm               51.0 N                         0.36 m/s
+100 mm              40.8 N                         0.45 m/s
+120 mm              34.0 N                         0.54 m/s
+
+Force = four times servo torque divided by wheel radius. Speed uses 86 rpm.
+Rated torque and no-load speed do not occur simultaneously. Loaded speed
+will be lower. Reserving half the rated torque for uncertainty gives useful
+force budgets of about 34, 25.5, 20.4 and 17 N respectively; this is a design
+assumption, not a manufacturer continuous-duty guarantee.
+
+For illustration, rolling resistance coefficient 0.02 requires about 3.9 N
+on a level floor and 21 N on a 5-degree slope. At coefficient 0.05, those
+figures become 9.8 N and 26.9 N. Acceleration of 0.25 m/s2 adds 5 N. Actual
+carpet resistance, small steps and skid turns can require much more force.
+Use measured surface resistance when assessing the finished robot.
+
+With equal loading, each wheel carries about 49 N statically. A 30 mm offset
+from its support produces approximately 1.47 N.m of bending moment before
+bumps. The servo's rotational torque figure does not validate this bearing
+load. Four-wheel skid steering can overload the servos even when driving
+straight works. Narrower contact patches and gradual moving turns can help,
+but do not establish a safe load rating.
+
+5. POWER, CONTROL AND FIRST TESTS
+
+Use regulated 7.4 V as a conservative starting supply setting. Four servos
+at the documented 3.8 A stall current each could draw about 15.2 A together.
+Select supply capability above that transient demand, and check connectors,
+wire sizes, power distribution and appropriate fusing for the actual circuit.
+Distribute power in parallel to avoid passing the whole drive current through
+one servo's small connectors. Stall current is not a continuous operating
+target. Supply sizing alone does not make sustained stalling acceptable.
+
+Give each servo a unique bus ID. Configure continuous closed-loop speed mode
+(mode 1), following the controller and firmware documentation. Check opposite
+wheel directions with the chassis securely supported and the wheels clear.
+Make stop commands and an accessible power disconnect work before floor tests.
+
+Test unloaded first, then add secured ballast in small increments. At each
+stage check straight motion, gentle moving turns, tire retention, bolt
+security, current and servo temperature. Stop for unexpected current rise,
+case rubbing, slipping, cracking, loose screws, heating or protection trips.
+Do not command motion while someone is holding or supporting the robot.
+Test skid turns separately at low load; do not begin with a loaded pivot turn.
+
+SOURCE AND LIMITS
+
+Feetech-branded C044 specifications disagree: one lists 16 kgf.cm stall and
+5.2 kgf.cm rated torque, another 27.4 and 9 respectively. Calculations above
+use the lower figures. Your packaging confirms the 16 kgf.cm maximum figure;
+the 5.2 kgf.cm rated figure comes from the matching lower-torque datasheet.
+The quoted 86 rpm is a no-load figure. Neither document establishes a safe
+20 kg wheel-on-horn arrangement or verifies these printed parts.
+
+Conservative specification / dimensions:
+https://akizukidenshi.com/goodsaffix/ST-3215-C044%20SEPC.pdf
+
+Conflicting Feetech-branded specification:
+https://files.seeedstudio.com/products/Feetech/101090141_Feetech_ST-3215-C044_Datasheet.pdf
+
+No physical fit, load, fatigue, thermal or traction tests have been performed.
+Confirm the horn interface and supply, provide independent wheel supports,
+and test the complete drivetrain before attempting the full 20 kg load.

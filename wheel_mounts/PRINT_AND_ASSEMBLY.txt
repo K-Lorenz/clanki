@@ -1,0 +1,132 @@
+CLANKI WHEEL HOLDER WITH INDEPENDENT AXLE BEARINGS
+
+This module mounts on a rigid, flat chassis side panel. The tire and wheel
+are outside the panel. The C044 servo and coupling are inside. Two bearings
+hold the steel axle. The servo turns that axle through a floating coupling.
+Build and fit one corner before drilling or printing the other three.
+
+LOAD PATH
+
+Tire -> wheel core -> metal wheel hub -> steel axle -> bearings -> chassis.
+Servo -> metal horn -> floating coupling -> metal axle hub -> steel axle.
+The coupling needs room to slide and carry torque. Shaft collars take the
+axial loads and prevent the axle from moving out of the bearing stack.
+
+PARTS PER WHEEL
+
+Print two identical 608 bearing plates and one outer keeper. Print one
+axle-wheel core, one C044 cradle, one cradle strap and the three Oldham
+coupling parts. The matching TPU tire STLs are in ../printable_wheels/STL/.
+This axle hub takes the new six-hole wheel core in 60, 80, 100 or 120 mm.
+For a 60 mm wheel start with axle_wheel_60mm_core_x1.stl and
+wheel_60mm_tire_TPU.stl. The original four-hole core mounts to a servo horn.
+
+Metal hardware per wheel:
+  - Two 608-2RS bearings (8 mm bore, 22 mm OD, 7 mm wide).
+  - One smooth, accurately sized 8 mm steel axle, around 67 mm finished.
+    A 70 mm blank works if the excess projects into the wheel's center bore.
+  - Two Pololu #2693 8 mm aluminum hubs, each with six M3 threads on a
+    19.05 mm circle. Use their supplied set screws on flats in the axle,
+    away from the bearing seats. Use the specified C044 metal spline horn.
+  - Two 8 mm bore clamp collars no wider than 8 mm. Choose collars with
+    screws you can reach from the open sides of the bearing stack.
+  - Two 3 mm and two 5 mm thick metal spacers or shim stacks with an 8 mm
+    bore, approximately 10.5 mm OD. They should contact the inner races
+    only. Verify this against the exact bearings you buy.
+  - Four 20 mm long metal spacers with M5 clearance and flat ends, four
+    M5 through bolts, washers and locknuts. M5 x 55 mm is a starting point
+    for a 3 mm side panel. Choose length for your panel and hardware.
+  - Six M3 x 10 mm socket-head screws for the wheel. The horn-side coupling
+    plate starts with four M3 x 5 mm screws and the axle-side coupling plate
+    with six M3 x 8 mm screws. Confirm thread engagement and check that no
+    screw bottoms out or fouls the servo case, axle or floating rotor.
+  - Four M5 threaded standoffs or rods, washers and paired nuts for the
+    servo cradle. M5 x 60 mm fully threaded rods are a starting point.
+    Two M4 x 60 mm through bolts, washers and locknuts hold the cradle strap.
+    Fit thin rubber pads to grip the servo case and keep the cable free.
+
+PRINT AND CHECK FIT
+
+Keep the STL print orientations. Use a 0.4 mm nozzle and 0.20 mm starting
+layer height. Use PETG for an initial fit prototype, or suitably printed
+nylon. Start with at least six perimeters for structural parts. Print the
+coupling rotor with dense infill and use a brim if it needs more grip.
+Use the printer and filament profiles suitable for your machine.
+
+All 14 mount and wheel-core STLs sliced in PrusaSlicer 2.9.4 at 0.20 mm
+with a 0.4 mm nozzle and supports disabled. The small Oldham rotor used a
+4 mm brim. The four reused TPU tire STLs also had a support-free slicer check.
+
+Print the 22.20 mm bearing sample first. A bearing should seat squarely
+with firm hand pressure and without visible rocking. Try the 22.10 mm or
+22.30 mm samples if needed. If a different pocket fits better, regenerate
+the plates with generate_mounts.py --bearing-seat followed by the chosen
+diameter. The coupon and bearing plate need the same print settings.
+
+CHASSIS AND BEARING STACK
+
+1. Pick an axle center on the panel. Drill a central 19.0-19.6 mm opening
+   and four 5.5 mm holes on a 36 x 33 mm rectangle around that center. The
+   central hole clears the axle and its spacer while the panel retains the
+   inner bearing's outer race. Measure the installed wheel and surrounding
+   parts before drilling. Allow room inside the panel for the servo.
+2. Seat a bearing in each plate. Place the inner plate on the outside of
+   the chassis with its bearing pocket facing the panel. Slide in the axle,
+   two 3 mm inner-race spacers and both clamp collars. Each spacer bridges
+   from an inner race to its collar inside the 20 mm gap.
+3. Add the four 20 mm metal spacers, the outer plate with its pocket facing
+   the wheel and the keeper over it. Clamp the assembly to the panel with
+   the four M5 through bolts. Put the bolt heads on the keeper side and the
+   locknuts inside the chassis so no excess thread projects toward the wheel.
+   Use washers to spread the load. Set the collars to limit axle motion,
+   leaving slight free end play. The axle should spin freely without preload.
+4. On the outside of each bearing, fit a 5 mm metal inner-race spacer.
+   Install both metal hubs with their raised bosses facing their bearing
+   spacers. Lock the hubs to the shaft flats. The inboard end of the shaft
+   should be flush with the flat face of the inner hub. The outer hub's
+   flat face takes the new wheel core. Fit the tire on that core and use
+   all six screws. Spin the wheel and verify it clears the keeper, screws
+   and chassis through an entire turn.
+
+SERVO AND FLOATING COUPLING
+
+5. Transfer the cradle's four standoff locations to the panel from the same
+   axle center. Measured along the bracket, they are 45 mm toward the servo
+   tail and 31 mm toward the nose, with one hole 18.5 mm above and below the
+   axle at each location. Drill 5.5 mm panel holes. The 7 mm cradle holes
+   leave adjustment room. The cradle grips the C044 case with the strap.
+   Check room for the servo case and cable on both sides before drilling.
+6. Fasten the horn plate to the C044's metal horn and the axle plate to the
+   inner Pololu hub. Use the servo's own central screw to secure the metal
+   horn. Install the floating rotor with one tongue in each of the two
+   perpendicular slots. Adjust the cradle on its standoffs to line up the
+   shaft centers within 0.3 mm. Aim for 23.7 mm between the two metal
+   mounting faces, or a 3.1 mm gap between the opposing printed faces.
+   A nominal 3 mm panel puts the servo horn face about 35 mm from the inside
+   panel surface. Start with the front of the cradle plate about 31 mm from
+   that surface and adjust to the actual gap between the coupling faces.
+7. With power off, verify slight sliding clearance in the rotor and check
+   that it does not bottom in either drive slot. Install a guard around
+   the rotating coupling and close the pinch gap to fingers and cables.
+   Test the wheel at low speed off the floor before a low-load floor test.
+
+GROUND CLEARANCE AND LOAD
+
+The 46 mm high bearing carrier leaves roughly 7 mm below it with a 60 mm
+wheel, or 17 mm with an 80 mm wheel. Check actual clearance at hardware and
+chassis edges, allowing for tire compression and uneven floors.
+
+With 20 kg distributed equally, a corner carries about 49 N before bumps
+and turns. The approximately 31 mm bearing spacing and 30 mm wheel overhang
+give about 96 N at the outer bearing and 47 N at the inner bearing under
+that simple static case. Unequal loading can increase these forces. A
+bearing rating does not establish a rating for the printed carrier, hub
+fastening, coupling or chassis. Load and fatigue testing are still needed.
+Before adding weight, inspect fit, axle end play, rotation and hub grip.
+Increase load gradually and stop if a hub slips or the carrier shifts.
+
+REFERENCES
+
+608-2RS bearing dimensions: https://www.smbbearings.com/firebrick/ckeditor/plugins/upload/Uploads/Documents/bearingpdfs/608-2RS-miniature-bearing-8x22x7mm.pdf
+Pololu 2693 hub: https://www.pololu.com/product/2693
+Feetech C044 mechanical drawing: https://files.seeedstudio.com/products/Feetech/101090141_Feetech_ST-3215-C044_Datasheet.pdf#page=6

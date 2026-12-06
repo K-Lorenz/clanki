@@ -1,0 +1,131 @@
+{
+  "bearing_seat_mm": 22.2,
+  "parts": {
+    "bearing_plate_608_x2": {
+      "size_mm": [
+        50.0,
+        46.0,
+        9.0
+      ],
+      "volume_cm3": 16.322,
+      "watertight": true
+    },
+    "bearing_outer_keeper_x1": {
+      "size_mm": [
+        50.0,
+        46.0,
+        3.5
+      ],
+      "volume_cm3": 6.586,
+      "watertight": true
+    },
+    "test_fit_608_22.10mm": {
+      "size_mm": [
+        30.0,
+        30.0,
+        9.0
+      ],
+      "volume_cm3": 3.056,
+      "watertight": true
+    },
+    "test_fit_608_22.20mm": {
+      "size_mm": [
+        30.0,
+        30.0,
+        9.0
+      ],
+      "volume_cm3": 3.031,
+      "watertight": true
+    },
+    "test_fit_608_22.30mm": {
+      "size_mm": [
+        30.0,
+        30.0,
+        9.0
+      ],
+      "volume_cm3": 3.006,
+      "watertight": true
+    },
+    "axle_wheel_60mm_core_x1": {
+      "size_mm": [
+        54.0,
+        54.0,
+        24.0
+      ],
+      "volume_cm3": 29.231,
+      "watertight": true
+    },
+    "axle_wheel_80mm_core_x1": {
+      "size_mm": [
+        74.0,
+        74.0,
+        24.0
+      ],
+      "volume_cm3": 49.727,
+      "watertight": true
+    },
+    "axle_wheel_100mm_core_x1": {
+      "size_mm": [
+        94.0,
+        94.0,
+        24.0
+      ],
+      "volume_cm3": 74.307,
+      "watertight": true
+    },
+    "axle_wheel_120mm_core_x1": {
+      "size_mm": [
+        114.0,
+        114.0,
+        24.0
+      ],
+      "volume_cm3": 102.97,
+      "watertight": true
+    },
+    "oldham_C044_horn_plate": {
+      "size_mm": [
+        29.0,
+        29.0,
+        10.3
+      ],
+      "volume_cm3": 5.282,
+      "watertight": true
+    },
+    "oldham_2693_axle_plate": {
+      "size_mm": [
+        29.0,
+        29.0,
+        10.3
+      ],
+      "volume_cm3": 4.709,
+      "watertight": true
+    },
+    "oldham_floating_rotor": {
+      "size_mm": [
+        16.971,
+        9.4,
+        16.421
+      ],
+      "volume_cm3": 1.093,
+      "watertight": true
+    },
+    "servo_mount_C044_x1": {
+      "size_mm": [
+        90.0,
+        48.0,
+        23.0
+      ],
+      "volume_cm3": 21.54,
+      "watertight": true
+    },
+    "servo_cradle_strap_x1": {
+      "size_mm": [
+        12.0,
+        48.0,
+        6.0
+      ],
+      "volume_cm3": 3.217,
+      "watertight": true
+    }
+  }
+}

@@ -1,0 +1,135 @@
+{
+  "deck_thickness_mm": 4.0,
+  "journal_bore_mm": 16.6,
+  "horn_screw_seat_mm": 2.8,
+  "parts": {
+    "wheel_60mm_hex_core_x1": {
+      "size_mm": [
+        54.0,
+        54.0,
+        24.0
+      ],
+      "watertight": true
+    },
+    "chassis_roof_x1": {
+      "size_mm": [
+        105.0,
+        62.0,
+        23.6
+      ],
+      "watertight": true
+    },
+    "journal_cheek_x2": {
+      "size_mm": [
+        45.0,
+        64.0,
+        8.8
+      ],
+      "watertight": true
+    },
+    "spring_keeper_key_x8": {
+      "size_mm": [
+        16.3,
+        11.4,
+        4.5
+      ],
+      "watertight": true
+    },
+    "frame_slot_template_x1_optional": {
+      "size_mm": [
+        24.0,
+        62.0,
+        4.0
+      ],
+      "watertight": true
+    },
+    "journal_test_bore_16.40mm": {
+      "size_mm": [
+        23.0,
+        23.0,
+        8.8
+      ],
+      "watertight": true
+    },
+    "journal_test_bore_16.60mm": {
+      "size_mm": [
+        23.0,
+        23.0,
+        8.8
+      ],
+      "watertight": true
+    },
+    "journal_test_bore_16.80mm": {
+      "size_mm": [
+        23.0,
+        23.0,
+        8.8
+      ],
+      "watertight": true
+    },
+    "printed_axle_D16_AF17_x1": {
+      "size_mm": [
+        19.63,
+        17.0,
+        53.0
+      ],
+      "watertight": true
+    },
+    "axle_snap_clip_x1": {
+      "size_mm": [
+        14.397,
+        19.2,
+        2.4
+      ],
+      "watertight": true
+    },
+    "C044_horn_dog_receiver_x1": {
+      "size_mm": [
+        26.0,
+        26.0,
+        7.0
+      ],
+      "watertight": true
+    },
+    "horn_5mm_fastener_gauge_seat_2p8_optional": {
+      "size_mm": [
+        22.0,
+        22.0,
+        7.0
+      ],
+      "watertight": true
+    },
+    "horn_5mm_fastener_gauge_seat_3p2_optional": {
+      "size_mm": [
+        22.0,
+        22.0,
+        7.0
+      ],
+      "watertight": true
+    },
+    "servo_holder": {
+      "size_mm": [
+        69.0,
+        74.0,
+        57.0
+      ],
+      "watertight": true
+    },
+    "servo_tail_strap": {
+      "size_mm": [
+        13.0,
+        48.0,
+        5.0
+      ],
+      "watertight": true
+    },
+    "servo_strap_wedge_print_2": {
+      "size_mm": [
+        26.0,
+        7.0,
+        7.9
+      ],
+      "watertight": true
+    }
+  }
+}

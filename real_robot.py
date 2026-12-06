@@ -2586,7 +2586,10 @@ document.querySelectorAll(".pad3 button").forEach(b => {{
 const pads = [...document.querySelectorAll(".pad3 button")].filter(b => b.dataset.v !== undefined);
 const byKey = {{ArrowUp: pads[0], ArrowLeft: pads[1], ArrowRight: pads[3], ArrowDown: pads[4]}};
 addEventListener("keydown", e => {{
-  if (byKey[e.key] && !e.repeat && !e.target.closest?.("input, select")) {{ e.preventDefault(); go(byKey[e.key]); }}
+  if (byKey[e.key] && !e.repeat && !e.target.closest?.("input, select, textarea, [contenteditable]")) {{
+    e.preventDefault();
+    go(byKey[e.key]);
+  }}
 }});
 addEventListener("keyup", e => {{ if (byKey[e.key]) stopDrive(); }});
 addEventListener("blur", stopDrive);
@@ -2943,7 +2946,7 @@ def serve(robot, port, wake=None, stop=None, command=None, abort=None, brain=Non
             if url.path == "/pico.css":  # Pico liegt im Repo: Seiten sehen auch ohne Internet gut aus
                 self.send_response(200)
                 self.send_header("Content-Type", "text/css")
-                self.send_header("Cache-Control", "max-age=86400")
+                self.send_header("Cache-Control", "no-cache")
                 self.end_headers()
                 with open(os.path.join(WEB, "pico.min.css"), "rb") as f:
                     self.wfile.write(f.read())

@@ -1,0 +1,98 @@
+{
+  "rail_head_x2": {
+    "dimensions_mm": [
+      164.0,
+      77.0,
+      48.0
+    ],
+    "triangles": 5264
+  },
+  "screw_bearing_keeper_x2": {
+    "dimensions_mm": [
+      40.0,
+      40.0,
+      4.0
+    ],
+    "triangles": 1952
+  },
+  "carriage_x1": {
+    "dimensions_mm": [
+      164.0,
+      41.0,
+      80.0
+    ],
+    "triangles": 4490
+  },
+  "linear_bearing_keeper_x4": {
+    "dimensions_mm": [
+      48.0,
+      31.0,
+      4.0
+    ],
+    "triangles": 1304
+  },
+  "linear_bearing_spacer_x2": {
+    "dimensions_mm": [
+      20.8,
+      20.8,
+      19.8
+    ],
+    "triangles": 640
+  },
+  "TR8_nut_plate_x1": {
+    "dimensions_mm": [
+      46.0,
+      40.0,
+      9.0
+    ],
+    "triangles": 2616
+  },
+  "RoArm_M2_S_tray_x1": {
+    "dimensions_mm": [
+      154.0,
+      140.0,
+      66.0
+    ],
+    "triangles": 2996
+  },
+  "C044_servo_bracket_x1": {
+    "dimensions_mm": [
+      80.0,
+      54.0,
+      88.8
+    ],
+    "triangles": 4166
+  },
+  "C044_servo_retainer_x1": {
+    "dimensions_mm": [
+      11.0,
+      48.0,
+      5.0
+    ],
+    "triangles": 660
+  },
+  "C044_horn_adapter_x1": {
+    "dimensions_mm": [
+      29.0,
+      29.0,
+      10.5
+    ],
+    "triangles": 3612
+  },
+  "fit_gauge_optional": {
+    "dimensions_mm": [
+      94.0,
+      32.0,
+      7.0
+    ],
+    "triangles": 1304
+  },
+  "RoArm_M2_S_pattern_gauge_optional": {
+    "dimensions_mm": [
+      48.0,
+      48.0,
+      2.0
+    ],
+    "triangles": 1628
+  }
+}

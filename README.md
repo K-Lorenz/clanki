@@ -2,8 +2,10 @@
 
 Fahrender Werkstatt-Companion, gebaut in einem 47-h-Robotik-Hackathon: *„Hey Clanki, bring mir die Ratsche“* → Clanki greift das Werkzeug vom Tisch, fährt zu dir und reicht es dir.
 
-Sprache → Ablaufsteuerung → Roboter. Bis die Hardware da ist, läuft alles gegen `FakeRobot` in einer 2D-Simulation.
+Sprache → Ablaufsteuerung → Roboter. Auf dem Raspberry Pi steuert Clanki Fahrbasis und Greifarm. Am PC führt `FakeRobot` dieselben Fahrbefehle in der 2D-Simulation aus.
 Hardware: Raspberry Pi 5 + AI HAT+ (Hailo-8), 2 × 120°-Kamera, LiDAR, Waveshare RoArm-M2. Warum was so ist: [`docs/entscheidungen.md`](docs/entscheidungen.md).
+
+Die [Werkstatt-Kurzanleitung](docs/werkstatt.md) beschreibt die USB-Steuerungen für Windows und enthält die Druckdateien für Räder und Hub.
 
 ## Loslegen
 
@@ -51,15 +53,23 @@ Clanki erkennt eindeutige Anweisungen im ElevenLabs-Transkript. „Links“ und 
 
 In der Simulation starten die Pfeiltasten Direktfahrten. **L** schaltet die Armlampe und **B** startet den Fistbump.
 
-Die Gesichtsanzeige spielt 23 Emotes ab und zeichnet nur sichtbare Bildänderungen. Bei fehlender Hotspot-Verbindung erscheint ein rotes WLAN-Symbol.
+Die [Gesichtsübersicht](faces/overview.png) und die [animierte Vorschau](faces/preview.gif) zeigen alle 23 Emotes. Die [Hörprobe](sounds/preview.wav) enthält die zugehörigen Robotertöne. Die Live-Anzeige zeichnet nur sichtbare Bildänderungen. Bei fehlender Hotspot-Verbindung erscheint ein rotes WLAN-Symbol.
+
+```sh
+uv run face_display.py --list            # Namen der Emotes anzeigen
+uv run face_display.py --clip turn_left  # Vorschau am PC
+uv run face_display.py --full            # Vollbild
+```
+
+Links, rechts und die Leertaste wechseln das Gesicht in der Vorschau. Escape schließt sie. Mit Pillow erzeugt `python faces/render.py` die Bildbögen neu. `python sounds/render.py` erzeugt die WAV-Dateien.
 
 ## ElevenLabs-Agent einrichten
 
-Key holen (meldet dich im Browser an und schreibt ihn nach `.env`), dann Agent anlegen:
+Der erste Befehl öffnet die Anmeldung im Browser und speichert den API-Key in `.env`.
 
 ```
 npx -y @elevenlabs/cli@latest onboard init   # API-Key -> .env
-uv run setup_agent.py                         # legt den Agenten an, hängt ELEVENLABS_AGENT_ID an .env
+uv run setup_agent.py                         # aktualisiert den konfigurierten Agenten oder legt einen neuen an
 uv run sim.py --voice
 ```
 

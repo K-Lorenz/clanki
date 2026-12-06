@@ -1,0 +1,195 @@
+CLANKI VERTICAL ARM LIFT
+Prototype for Waveshare RoArm-M2-S and one Feetech STS3215-C044 at 7.4 V.
+All dimensions are in millimeters. The STLs use their intended bed orientations.
+
+CHOOSE THE TRAVEL
+
+The printed parts are independent of stroke. Let T be your desired travel.
+For the example stack below, set the gap between the inside flat faces of the
+rail heads to T + 165. Use two 12 mm guide rods about T + 230 long and one
+TR8x2 screw about T + 160 long. Measure the actual coupling engagement and
+upper bearing before cutting steel. For T = 100, start with a 265 mm gap,
+two 330 mm rods and a 260 mm screw. You can also shorten travel with the
+switches on the same hardware. A substantially taller or differently supported
+mast needs a fresh stiffness and chassis stability check.
+Stroke is the difference between the two tray heights. Set the heads on the
+chassis at the level you need and check the RoArm's gripper reaches your floor
+or pickup height at low home before permanently drilling the backboard.
+
+The 100 mm example makes 50 screw turns. The C044 datasheet gives 86 rpm
+unloaded at 7.4 V, so 100 mm is about 35 seconds unloaded at maximum nominal
+speed. A deliberately slower bench test and the loaded lift take longer.
+
+PRINT AND FIT
+
+Start with fit_gauge_optional.stl. The three holes, smallest to largest, are
+for the 12 mm guide rod, LM12UU case, and 608 bearing OD. Aim for a snug hand
+fit on the bearing housings and a sliding fit on the guide-rod supports. Print
+the C044 horn adapter early and check it against the actual metal drive horn.
+RoArm_M2_S_pattern_gauge_optional.stl checks the original base fastener square
+in a small print before committing to the full tray.
+Adjust the clearance constants in the editable source if your printer differs.
+
+Use PETG or another suitable engineering filament with known layer adhesion.
+A starting profile is a 0.4 mm nozzle, 0.20 mm layers, 5 perimeters, 6 solid
+top and bottom layers, and 40% infill. Keep all STL orientations as supplied.
+The widest required print is 164 mm; the tray footprint is 154 by 140 mm.
+The suffix gives the print quantity. Hardware and reinforcing material are
+listed below. The supplied models are digitally checked prototypes. Verify
+physical fit, stiffness and safe power-off behavior on the bench.
+
+All 12 supplied STL designs were checked as single watertight solids and
+sliced with supports disabled in PrusaSlicer 2.9.4 at 0.20 mm layer height,
+0.4 mm nozzle, 5 perimeters and 40% infill. The CAD check included the printed
+parts at the bottom, middle and top of the 100 mm example travel.
+
+HARDWARE
+
+- 2 x 12 mm hardened smooth guide rods on 116 mm centers, and 4 x LM12UU
+  linear bearings (12 mm ID, 21 mm OD, 30 mm long).
+- 1 x straight steel TR8x2 lead screw and matching single-start brass nut
+  with a 22 mm round flange, four M3 clearance holes on a 16 mm pitch circle,
+  and a barrel no bigger than the 11.4 mm bore. The lead must be 2 mm per turn.
+- 2 x 608 sealed bearings (8 by 22 by 7 mm), a straight 8 mm steel jackshaft
+  about 70 mm long, 2 x 8 mm split clamp collars, and 2 x steel inner-race
+  spacers (8 mm slip-fit ID, 11 mm OD, start at lengths 5.2 and 13.4 mm).
+- 1 x flexible clamp-hub shaft coupling 5-to-8 mm (about 25 mm long and up to
+  20 mm OD) and 1 x metal split-clamp shaft coupler 8-to-8 mm (about 25 mm
+  long). The latter grips the TR8 screw OD. Confirm the actual grip before use.
+- 8 x 12 mm split clamp collars around 8 mm thick, with 4 for retaining the
+  rod ends and 4 for buffered mechanical stops. Add thin rubber stop washers
+  and a solid removable service prop. Provide a rated secondary steel catch
+  wherever more than the minimum parked drop would be unsafe.
+- 1 x rigid, braced backboard or metal mast tied to the chassis. Each rail head
+  has four M5 through holes, 124 mm apart horizontally and 15 mm vertically.
+  Lower and upper rows are 25 and 40 mm above that head's flat underside.
+- 4 x M4 threaded rods or long bolts, about 98 to 105 mm, with washers and
+  locking nuts for the four linear-bearing keepers. Make the stops contact
+  the keeper around the guide holes, clear of the fasteners and washer edges.
+- 8 x M4 fasteners with washers and nuts for the two 608 keepers (around 35 mm),
+  and 4 x M5 through fasteners for the arm tray (around 35 mm). Use washers
+  and locking nuts. Use M5 washers and backing washers at all eight mast bolts.
+- 4 x M3 x 20 mm screws, washers and locking nuts for the stock arm plate.
+- 4 x M4 x 35 mm bolts with washers and locking nuts for the servo
+  bracket, 2 x M4 x 16–18 mm bolts with standard hex nuts for the retainer,
+  4 x M3 x 8 mm socket screws for the horn adapter, the original center horn
+  screw, and 1 x ISO 4014 M5 x 40 mm partially threaded hex-head bolt to make
+  the keyed drive stub. Add a thin firm shim for the end of the servo case.
+- 2 x M4 heat-set inserts with about 5.5 mm OD and up to 8 mm length plus
+  2 x M4 x 12–16 mm bolts and washers for the adjustable nut plate. Confirm
+  the insert manufacturer's pilot size and the M4 bolt length against the
+  actual inserts. Add 4 x short M3 bolts, washers and locking nuts for the
+  brass nut flange, typically about 18–20 mm long.
+- 2 x normally closed roller limit switches, adjustable brackets and wiring.
+  Select a switch rated for your controller's low-current inputs. Provide a
+  hard power disconnect independent of the bus controller.
+
+BUILD THE FIXED DRIVE
+
+1. Mount the rail heads square on the rigid mast. Both use the same print,
+   flat ledge facing up. Pass the guide rods through the outer holes and use
+   one external collar at each end of each rod. Keep the heads lightly snug
+   so you can align them with the carriage before tightening the mast bolts.
+2. Seat a 608 in the lower head from above. Its outer race rests on the lower
+   ledge and is captured by the M4-bolted keeper above. Measure the stack and
+   shim the outer race if it can move. Avoid shims that touch the inner race
+   or the seal. Install the same type of bearing and keeper at the top head.
+3. Use spacers between the lower bearing's inner ring and the two 8 mm clamp
+   collars, one above the keeper and one below the head. Set them to remove
+   axial play without binding the bearing. Spacers must touch the inner ring
+   only, and the collars must clear plastic. The 8 mm shaft enters the two
+   metal couplers. The bottom 5-to-8 coupler sits about 10 mm below the head
+   underside at its upper edge. The upper 8-to-8 coupler should end near 40 mm
+   above the lower head's top face. Fit the flexible servo coupling at its
+   neutral length and leave the shaft ends apart per its instructions. The
+   lower bearing and collars locate the screw axially and carry its thrust.
+4. With the drive loose, rotate the screw by hand. The deburred screw tip
+   should slip freely in the upper 608 inner ring. Leave it free to float
+   axially at the top. If the stock threaded end cannot slip through, have
+   the bearing fit on that end finished to the bearing's bore before assembly.
+   The axial restraint stays at the lower head only.
+5. Keep the original splined metal horn bolted to the C044. Seat the M5 hex
+   head in the printed adapter and trap it by fixing the adapter to the horn
+   with all four M3 x 8 mm bolts. Verify they grip the horn fully enough and
+   clear the servo case. Trim and deburr the M5 bolt to about 16–17 mm of smooth
+   5 mm shank measured from under the head, trial-fitting against your coupler.
+   Aim for about 10 mm of clamp engagement while leaving a gap between the
+   two shafts inside the coupler. Do not clamp onto the thread. Install the
+   servo in the case bracket with its horn aimed up, use the printed retainer
+   and shim to take up case motion without squeezing it, and bolt the bracket
+   to the lower head through the matching 68 by 42 mm hole pattern. The
+   retainer projects about 94 mm below the head. Leave clearance beneath it.
+
+BUILD AND FIT THE MOVING CARRIAGE
+
+1. From each end of each vertical bore, slip in one LM12UU. A printed spacer
+   separates the pair in each bore. Retain the bearings with the four 4 mm
+   plates and through fasteners. The openings in the plates must clear the
+   rods. Shim any axial bearing play with thin washers on the housing ends,
+   then snug the fasteners without loading a bearing seal.
+2. Seat the two M4 inserts in the bottom of the carriage. Bolt the brass nut
+   beneath the nut plate so its shoulder bears on the plate and the barrel fits
+   the center opening. Leave the two M4 plate bolts loose while threading the
+   screw through. Slide the carriage vertically on both guides. The screw is
+   for driving only. The guides carry the overhanging arm. Align the heads,
+   then tighten the nut plate and guide mounts once it slides freely over
+   the complete stroke. Confirm positive screw engagement at both hard stops.
+3. Flip the printed tray with its flat arm contact face up and gussets down.
+   Bolt its rear flange to the front of the carriage with the four M5 bolts.
+   Support the tray while tightening. Remove the RoArm's detachable desk
+   clamp if fitted and keep the original metal base plate. The four tray holes
+   match the stock base plate's 34 by 34 mm M3 mounting pattern in the vendor
+   STEP. The stock base is 92 by 81.6 mm and its turn axis is 10 mm off center.
+   Pass the M3 screws up from under the tray and hold the top washers and nuts
+   through the standoff gap with a thin 5.5 mm wrench. Face the power-jack
+   corner where you can reach it. Check the arm, base electronics, switch,
+   and plug clear the mast and chassis throughout the intended arm workspace.
+   Provide a tethered service loop
+   to let the RoArm's original power cable follow the carriage smoothly.
+
+SET THE LIMITS AND TEST
+
+Set the mechanical stops with paired clamp collars at each end of the rods.
+The example's carriage body lower face is 70 mm above the lower head's top
+face at low home and 170 mm above it at the upper limit. The nut and lower
+coupler need at least several millimeters of clearance at the lower stop.
+The carriage and tray need clearance from the head and your chassis at the
+upper stop. Set each limit switch to trip before its mechanical stop, with
+clearance proven at the chosen speed. Avoid overtravel that crushes the switch.
+
+Use the C044's closed-loop speed mode (mode 1), which can turn continuously
+in both directions. Check direction at low speed before fitting the arm.
+Verify the actual bus address before sending motion commands. Servo 3 is the
+project label. Home on the bottom switch at power-up, then use the switches
+as travel bounds. For repeatable intermediate heights, unwrap the encoder
+reading in the controller between samples or use a linear position sensor.
+Re-home when position is uncertain. Stop via the controller on an asserted
+limit, feedback loss, or unexpected current. Use a hardwired power disconnect
+as well. The RoArm uses its own original power supply. Begin with the wheels
+idle and the C044 supplied through the Waveshare bus adapter at 7.4 V.
+
+After freehand travel and end-stop checks, test the unloaded carriage, then
+the bolted arm with no payload, and then the intended load in small steps.
+Check for binding, screw/collar slip, current rise, and chassis tipping with
+the arm extended. Verify holding with power removed at a low, supported test
+position. Park down and use the service prop when power is off. Keep fingers
+clear of the rails and screw while testing.
+
+REFERENCE DRAWINGS
+
+Waveshare RoArm-M2-S
+https://www.waveshare.com/wiki/RoArm-M2-S
+https://files.waveshare.com/wiki/RoArm-M2-S/RoArm-M2-S_STEP.zip
+
+Feetech STS3215-C044 (motor operating modes p. 5, horn p. 7)
+https://files.seeedstudio.com/products/Feetech/101090141_Feetech_ST-3215-C044_Datasheet.pdf
+
+Waveshare Bus Servo Adapter
+https://docs.waveshare.com/Bus_Servo_Adapter_A
+
+EDIT AND EXPORT
+
+lift.py contains the tray, rail, carriage and bearing dimensions. servo_parts.py
+contains the C044 bracket and horn adapter. With uv installed, run the command
+at the top of lift.py to regenerate all STLs after making a dimension change.
+The source is in millimeters, as are the exported STL coordinates.
