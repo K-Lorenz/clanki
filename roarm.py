@@ -54,6 +54,10 @@ def set_table_height(z_table_mm):
     Z_ABOVE = z_table_mm + ABOVE_TABLE
 GRIP_OPEN, GRIP_CLOSED = 1.57, 3.14   # rad, aus json_cmd.h ("release"/"grab")
 GRIP_HALF = GRIP_OPEN  # rad: Öffnung zum Greifen/Loslassen. Halb offen (2.3) war schneller, aber zu knapp (05.12.)
+SCHWENK_AB = 45.0  # Kalibrierknopf: Grad Basisdrehung, ab denen das Werkzeug erst nah an die Achse geholt wird
+SCHWENK_R = 150.0  # Kalibrierknopf: mm Abstand zur Achse beim Schwenken (kein Roundhouse-Kick mit ausgestrecktem Arm)
+SCHWENK_Z = 150.0  # Kalibrierknopf: mm Mindesthöhe beim Schwenken
+NAHT = 30.0        # Kalibrierknopf: so weit (Grad) jenseits von ±180° bleibt der Arm an der Naht statt herumzuschwenken
 HANDOVER = (-300.0, 0.0, 200.0)       # mm: Übergabepose ohne gesehene Hand hinter dem Arm
 # Ruhepose (rad, per Gelenkwinkel T:102): Oberarm senkrecht hoch, Unterarm senkrecht nach unten eingeklappt - steht
 # schmal neben dem Sockel und stört die Tischkamera nicht (Konrad 05.12.). base, shoulder (+ = runter), elbow (+ = runter,
@@ -395,7 +399,29 @@ class RoArm:
         self.move(x_mm, y_mm, above)
 
     def handover(self, *, handover_motion=None):
-        self.move(*HANDOVER, spd=SPEED_HAND, handover_motion=handover_motion)
+        return self.schwenken(*HANDOVER, spd=SPEED_HAND, handover_motion=handover_motion)
+
+    def schwenken(self, x, y, z, spd=SPEED_HAND, *, handover_motion=None, von=None):
+        """Wie move, aber bei großer Basisdrehung erst nah an die Achse (SCHWENK_R), dort in 45°-Schritten drehen,
+        dann ausfahren (kein Roundhouse-Kick). Die Basis kann nur -180..180°: liegt das Ziel knapp jenseits der Naht
+        (NAHT), bleibt der Arm an ihr stehen statt fast 360° herumzuschwenken. von = Startpunkt (sonst gemeldet)."""
+        hier = von or self.position()
+        if not hier:
+            return self.move(x, y, z, spd=spd, handover_motion=handover_motion)
+        a0 = math.degrees(math.atan2(hier[1], hier[0]))
+        a1 = math.degrees(math.atan2(y, x))
+        if abs(a0) > 90 and a0 * a1 < 0 and abs(a1) > 180 - NAHT:  # knapp hinter der Naht: davor stehen bleiben
+            r, a1 = math.hypot(x, y), math.copysign(179.0, a0)
+            x, y = r * math.cos(math.radians(a1)), r * math.sin(math.radians(a1))
+        if abs(a1 - a0) > SCHWENK_AB:
+            hz = max(z, hier[2], SCHWENK_Z)
+            n = math.ceil(abs(a1 - a0) / SCHWENK_AB)
+            for k in range(n + 1):
+                a = math.radians(a0 + (a1 - a0) * k / n)
+                if self.move(SCHWENK_R * math.cos(a), SCHWENK_R * math.sin(a), hz, spd=spd,
+                             handover_motion=handover_motion) is False:
+                    return False
+        return self.move(x, y, z, spd=spd, handover_motion=handover_motion)
 
     def park_at_startup(self):
         """Parkfahrt mit sicherer Unterscheidung zwischen Sperrprüfung und Aktorfehler."""
@@ -546,6 +572,20 @@ def selftest():
         pass
     arm.torque(True)
     assert not arm.loose
+    # Schwenken: von vorn (250, 0) nach hinten (-300, -50): erst an die Achse, in Schritten drehen, dann ausfahren
+    arm.move(250, 0, 100)
+    arm.s.sent.clear()
+    arm.schwenken(-300, -50, 200)
+    ziele = [(c["x"], c["y"], c["z"]) for c in arm.s.sent if c["T"] == 104]
+    assert all(math.isclose(math.hypot(x, y), SCHWENK_R, abs_tol=0.2) for x, y, _ in ziele[:-1]), ziele
+    winkel = [math.degrees(math.atan2(y, x)) for x, y, _ in ziele[:-1]]
+    assert all(b < a for a, b in zip(winkel, winkel[1:])) and max(abs(b - a) for a, b in zip(winkel, winkel[1:])) <= 45.1
+    assert ziele[-1] == (-300, -50, 200)
+    # Naht: Arm steht hinten rechts (-170°), Hand knapp jenseits (+175°) -> bleibt bei -179°, kein Rundschwung
+    arm.s.sent.clear()
+    arm.schwenken(-300, 26, 200, von=(-300, -53, 200))
+    ziele = [(c["x"], c["y"], c["z"]) for c in arm.s.sent if c["T"] == 104]
+    assert len(ziele) == 1 and math.degrees(math.atan2(ziele[0][1], ziele[0][0])) < -178, ziele
     # Sperrzone: Fahrt hinein wird vor dem Senden abgelehnt, daneben erlaubt
     import greifen
     global SPERRZONEN

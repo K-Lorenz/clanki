@@ -906,7 +906,7 @@ class RealRobot:
                 pass  # steht schon an der Hand (direkt nach dem Greifen hingefahren)
             elif t:
                 log(f"Hand gesehen: reiche nach x {t[0]:.0f}, y {t[1]:.0f}, z {t[2]:.0f} mm")
-                a.move(*t, spd=roarm.SPEED_HAND, handover_motion=motion)
+                a.schwenken(*t, spd=roarm.SPEED_HAND, handover_motion=motion, von=here)
             else:
                 log("Keine Hand gesehen: Standard-Übergabepose")
                 a.handover(handover_motion=motion)
@@ -946,7 +946,7 @@ class RealRobot:
                         if not getattr(self, "_arm_jobs", 0):  # z. B. ausstehendes Loslassen zuerst ausführen
                             try:
                                 log(f"Hand folgen: x {t[0]:.0f} / y {t[1]:.0f} / z {t[2]:.0f} mm")
-                                self.arm_dev.move(*t, spd=roarm.SPEED_HAND, handover_motion=motion)
+                                self.arm_dev.schwenken(*t, spd=roarm.SPEED_HAND, handover_motion=motion, von=last)
                                 last = t
                             except roarm.MotionDenied:
                                 pass  # Hand hinter einer Sperrzone: stehen bleiben, nicht abbrechen
@@ -2523,7 +2523,7 @@ elif __name__ == "__main__":
     # bis das Werkzeug wieder näher als HAND_FOLLOW_MM an der Hand ist; nach Loslassen aufhören
     moves, targets = [], [(300, 0, 100), (330, 0, 100)] * 3 + [(300, 250, 100)] * 30
     follow = SimpleNamespace(arm="handover", _arm_lock=threading.Lock(),
-                             arm_dev=SimpleNamespace(move=lambda *t, spd, handover_motion: moves.append(t)))
+                             arm_dev=SimpleNamespace(schwenken=lambda *t, spd, handover_motion, von: moves.append(t)))
     def next_target():
         if not targets:
             follow.arm = "home"  # losgelassen

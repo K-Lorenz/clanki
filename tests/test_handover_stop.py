@@ -43,7 +43,7 @@ class HandoverStopTests(unittest.TestCase):
         with patch("real_robot.threading.Thread") as follower:
             r.arm_handover()
             r._arm_job.call_args.args[0](r.arm_dev)
-            r.arm_dev.move.assert_called_once()
+            r.arm_dev.schwenken.assert_called_once()
             follower.return_value.start.assert_called_once()
 
     def test_stop_while_handover_reads_position_prevents_move_or_follower(self):
@@ -57,6 +57,7 @@ class HandoverStopTests(unittest.TestCase):
             r._arm_job.call_args.args[0](r.arm_dev)
             follower.assert_not_called()
         r.arm_dev.move.assert_not_called()
+        r.arm_dev.schwenken.assert_not_called()
         r.arm_dev.handover.assert_not_called()
         self.assertEqual(r.holding, "pliers")
 
