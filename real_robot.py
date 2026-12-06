@@ -90,7 +90,8 @@ REACH = (0.15, 0.40)  # m: waagerechte Reichweite des Arms mit Werkzeug
 HAND_Z = (0.00, 0.30)  # m: Höhe über der Arm-Basis, in der übergeben wird
 HAND_WAIT = 3.0     # s auf eine Hand warten, sonst Standard-Übergabepose
 HAND_ABOVE = 0.05   # m: Werkzeug so weit über der Handfläche halten (fällt beim Loslassen hinein)
-HAND_FOLLOW_MM = 30.0  # Hand so weit bewegt -> Arm fährt nach (kleiner = zappeliger)
+HAND_FOLLOW_MM = 150.0  # Hand so weit bewegt -> Arm fährt nach; darunter bleibt er ruhig stehen (Konrad 06.12.)
+HAND_AT_MM = 30.0   # so nah dran zählt als "an der Hand": die erste Fahrt geht immer ganz hin
 HAND_SMOOTH = 0.4   # Anteil der neuen Messung beim Glätten der Handposition (kleiner = ruhiger, träger)
 HAND_STALE = 0.8    # s; ältere Hand-Sichtung zählt nicht
 HAND_LIDAR_WIN = math.radians(12)  # ± um die Richtung der Hand (Kamera) bzw. Person: dort sucht der LiDAR
@@ -660,7 +661,7 @@ class RealRobot:
                     return
                 if t:
                     log(f"Direkt zur Hand: x {t[0]:.0f}, y {t[1]:.0f}, z {t[2]:.0f} mm")
-                    a.move(*t, spd=roarm.SPEED_CARRY, handover_motion=motion)
+                    a.move(*t, spd=roarm.SPEED_HAND, handover_motion=motion)
                 else:
                     a.handover(handover_motion=motion)
         self._arm_job(job, 2.5)
@@ -790,11 +791,11 @@ class RealRobot:
             here = a.position()
             if motion.stopped.is_set() or (selection.lock_target and not self._recipient_ready(selection)):
                 return
-            if t and here and math.dist(t, here) <= HAND_FOLLOW_MM:
+            if t and here and math.dist(t, here) <= HAND_AT_MM:
                 pass  # steht schon an der Hand (direkt nach dem Greifen hingefahren)
             elif t:
                 log(f"Hand gesehen: reiche nach x {t[0]:.0f}, y {t[1]:.0f}, z {t[2]:.0f} mm")
-                a.move(*t, spd=roarm.SPEED_CARRY, handover_motion=motion)
+                a.move(*t, spd=roarm.SPEED_HAND, handover_motion=motion)
             else:
                 log("Keine Hand gesehen: Standard-Übergabepose")
                 a.handover(handover_motion=motion)
@@ -825,7 +826,7 @@ class RealRobot:
                                 or (selection is not None and not self._recipient_ready(selection))):
                             break
                         if not getattr(self, "_arm_jobs", 0):  # z. B. ausstehendes Loslassen zuerst ausführen
-                            self.arm_dev.move(*t, spd=roarm.SPEED_CARRY, handover_motion=motion)
+                            self.arm_dev.move(*t, spd=roarm.SPEED_HAND, handover_motion=motion)
                             last = t
                     except Exception as exc:
                         self._arm_failed(exc)
@@ -1272,6 +1273,7 @@ def drive_page():
 <button class=secondary data-cmd="follow person">Folge jeder Person</button></div>
 <div class=actions>
 <button class="secondary outline" data-cmd="release">Loslassen</button>
+<button class="secondary outline" data-cmd="grip">Greifer zu</button>
 <button class="secondary outline" data-cmd="open">Greifer auf</button>
 <button class="secondary outline" data-cmd="fistbump">Fistbump</button>
 <button class="secondary outline" data-cmd="light on">Licht an</button>
@@ -2135,8 +2137,8 @@ elif __name__ == "__main__":
     assert abs(z - min(max(LIDAR_Z + HAND_ABOVE, HAND_Z[0]), HAND_Z[1]) * 1000) < 1, z  # in die Armhöhe geklemmt
     fake.lidar.points = body  # nichts vor dem Körper, keine Hand im Bild -> Standardpose
     assert RealRobot.hand_target(fake) is None
-    # Hand folgen: kleine Zitterbewegung (10 mm) ignorieren, echte Bewegung (80 mm) nachfahren, nach Loslassen aufhören
-    moves, targets = [], [(300, 0, 100), (305, 5, 100)] + [(380, 0, 100)] * 8
+    # Hand folgen: Bewegungen unter HAND_FOLLOW_MM (hier 80 mm) ignorieren, echte (250 mm) nachfahren, nach Loslassen aufhören
+    moves, targets = [], [(300, 0, 100), (380, 0, 100)] * 3 + [(300, 250, 100)] * 12
     follow = SimpleNamespace(arm="handover", _arm_lock=threading.Lock(),
                              arm_dev=SimpleNamespace(move=lambda *t, spd, handover_motion: moves.append(t)))
     def next_target():
@@ -2147,7 +2149,7 @@ elif __name__ == "__main__":
     follow.hand_target = next_target
     from roarm import HandoverMotion
     RealRobot._follow_hand(follow, (300, 0, 100), HandoverMotion())
-    assert len(moves) >= 1 and all(m[0] > 330 for m in moves) and abs(moves[-1][0] - 380) < 25, moves
+    assert len(moves) >= 1 and all(m[1] > 150 for m in moves) and abs(moves[-1][1] - 250) < 100, moves
     # Kalibrierung: 100°-Kamera, 4° verdreht, Person 1 m hoch im Bild bei Abstand 1/0,5 = 2 m -> Faktor 1,0
     samples = [(x, 0.5, math.radians(x * 50 + 4), 2.0) for x in (-0.9, -0.6, -0.2, 0.1, 0.4, 0.7, 0.8, 0.95)]
     hfov, offset, k = fit_front(samples)

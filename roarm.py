@@ -66,6 +66,7 @@ SPEED_APPROACH = 1.0  # von der Ruhepose über das Werkzeug fahren, ohne nach un
 SPEED_DOWN = 0.4   # aufs Werkzeug absenken (schneller schoss er unten übers Ziel hinaus auf den Tisch)
 SPEED_LIFT = 0.12  # die ersten LIFT_MM mit Werkzeug: vorsichtig losreißen (schnell war zu ruppig, 05.12.)
 SPEED_CARRY = 1.5  # mit Werkzeug weiter
+SPEED_HAND = 0.6   # zur Hand und ihr nach: unter 1, damit die Firmware weich beschleunigt/bremst (Konrad 06.12.)
 LIFT_MM = 40.0
 MOVE_TIMEOUT = 8.0  # s
 SETTLE = 0.2       # s unten zur Ruhe kommen, bevor der Greifer schließt
@@ -363,7 +364,7 @@ class RoArm:
         self.move(x_mm, y_mm, above)
 
     def handover(self, *, handover_motion=None):
-        self.move(*HANDOVER, spd=SPEED_CARRY, handover_motion=handover_motion)
+        self.move(*HANDOVER, spd=SPEED_HAND, handover_motion=handover_motion)
 
     def park_at_startup(self):
         """Parkfahrt mit sicherer Unterscheidung zwischen Sperrprüfung und Aktorfehler."""

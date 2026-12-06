@@ -171,9 +171,8 @@ class StationaryHardwareTests(unittest.TestCase):
 
     def test_page_exposes_gesture_and_live_outcome(self):
         page = drive_page()
-        for name in ('data-cmd="fistbump"', 'data-cmd="release"', "<h2>Steuern</h2>"):
+        for name in ('data-cmd="fistbump"', 'data-cmd="release"', 'data-cmd="grip"', 'data-cmd="open"', "<h2>Steuern</h2>"):
             self.assertIn(name, page)
-        self.assertNotIn('data-cmd="grip"', page)
 
     def test_driver_transport_only_reads_during_offer_and_only_moves_jaw_on_request(self):
         import roarm
