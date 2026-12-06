@@ -797,12 +797,17 @@ class RealRobot:
         h, w = shape
         hfov, punkte = math.radians(FRONT_HFOV), list(getattr(self.lidar, "points", []))
         abstand = {}
-        for seite, ((px, _), _) in haende.items():
+        for seite, ((px, _), *_) in haende.items():
             richtung = -(px - w / 2) / (w / 2) * hfov / 2 + math.radians(FRONT_OFFSET)
             nah = lidar_hand(punkte, richtung, HAND_LIDAR_WIN / 2)
-            if nah is None:
-                return None
-            abstand[seite] = nah[1]
+            abstand[seite] = nah[1] if nah else None
+        if time.monotonic() - getattr(self, "_haende_log_at", 0) > 1.0:  # Diagnose, höchstens 1x/s
+            self._haende_log_at = time.monotonic()
+            log("Hände: " + ", ".join(f"{'links' if s_ == 0 else 'rechts'} LiDAR "
+                                      f"{'-' if abstand[s_] is None else f'{abstand[s_]:.2f} m'}, Unterarm/Oberarm "
+                                      f"{'-' if haende[s_][1] is None else f'{haende[s_][1]:.2f}'}" for s_ in haende))
+        if None in abstand.values():
+            return None
         a, b = sorted(abstand, key=abstand.get)
         if abstand[b] - abstand[a] < HAND_NAEHER:
             return None

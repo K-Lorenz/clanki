@@ -87,53 +87,46 @@ def decode_pose(outs, in_w, in_h, conf):
     return [(float(score[i]), boxes[i], points) for i, points in zip(idx, k)]
 
 
-HAND_WECHSEL = 0.3  # Kalibrierknopf: so viel weniger hängend muss die andere Hand sein, damit gewechselt wird
-HAND_HAENGT = 0.85  # Kalibrierknopf: Unterarm zeigt so steil nach unten = hängende Hand, die verliert immer
+HAND_WECHSEL = 0.2  # Kalibrierknopf: so viel kürzer (Verhältnis Unter-/Oberarm) muss die andere sein, damit gewechselt wird
 
 
 def haende(kpts, conf=KPT_CONF):
-    """Sichtbare Hände einer Person: {seite: ((x, y) Hand in Pixeln, haengt)}; haengt = 1 Unterarm senkrecht nach
-    unten ... -1 nach oben (ohne sichtbaren Ellbogen 0,5). Die Hand liegt ein Stück hinter dem Handgelenk."""
+    """Sichtbare Hände einer Person: {seite: ((x, y) Hand in Pixeln, verkuerzung, handgelenk_y)}.
+    verkuerzung = Unterarm / Oberarm im Bild: zeigt der Unterarm zur Kamera, wirkt er kurz (klein); hängt er oder ist
+    er seitlich gestreckt, ist er etwa so lang wie der Oberarm (~1). None, wenn Schulter oder Ellbogen fehlen.
+    Die Hand liegt ein Stück hinter dem Handgelenk in Unterarm-Richtung."""
     k = np.asarray(kpts)
     out = {}
-    for i, (w, e) in enumerate(zip(WRISTS, ELBOWS)):
+    for i, (s, e, w) in enumerate(zip(SHOULDERS, ELBOWS, WRISTS)):
         if k[w, 2] < conf:
             continue
+        tip, verkuerzung = k[w, :2], None
         if k[e, 2] >= conf:
-            v = k[w, :2] - k[e, :2]
-            out[i] = ((float((k[w, :2] + 0.35 * v)[0]), float((k[w, :2] + 0.35 * v)[1])),
-                      float(v[1] / (np.linalg.norm(v) + 1e-6)))
-        else:
-            out[i] = ((float(k[w, 0]), float(k[w, 1])), 0.5)
+            unter = k[w, :2] - k[e, :2]
+            tip = k[w, :2] + 0.35 * unter
+            if k[s, 2] >= conf:
+                verkuerzung = float(np.linalg.norm(unter) / (np.linalg.norm(k[e, :2] - k[s, :2]) + 1e-6))
+        out[i] = ((float(tip[0]), float(tip[1])), verkuerzung, float(k[w, 1]))
     return out
 
 
 def hand(kpts, conf=KPT_CONF, seite=None):
-    """Hingehaltene Hand einer Person: ((x, y) in Pixeln, seite 0/1) oder None.
-    Gewählt wird die Hand, deren Unterarm (Ellbogen -> Handgelenk) am wenigsten nach unten hängt: eine hängende
-    Hand zeigt senkrecht nach unten, eine hingehaltene hat den Ellbogen gebeugt (Unterarm waagerecht oder zur Kamera,
-    im Bild kurz). Die frühere Regel „höheres Handgelenk“ nahm oft die hängende (06.12.). Ohne sichtbaren Ellbogen
-    zählt die Höhe. seite = bisher gewählte Hand: bei ihr bleiben, solange sie nicht hängt und die andere nicht
-    deutlich (HAND_WECHSEL) weniger hängt. Die Hand liegt ein Stück hinter dem Handgelenk in Unterarm-Richtung."""
+    """Hingehaltene Hand einer Person: ((x, y) in Pixeln, seite 0/1) oder None. Gemeint ist die Hand, die Clanki am
+    nächsten ist (Konrad 06.12.): die mit dem am stärksten verkürzten Unterarm (zeigt zur Kamera); ist das nicht
+    messbar, die untere (die Kamera sitzt höher als die Hand, eine nähere Hand liegt im Bild tiefer). Die Regeln
+    „höheres Handgelenk“ und „am wenigsten hängender Unterarm“ nahmen die erhobene Hand. seite = bisher gewählte
+    Hand: bei ihr bleiben, solange die andere nicht deutlich (HAND_WECHSEL) kürzer wirkt."""
     k = np.asarray(kpts)
-    kandidaten = {}
-    for i, (w, e) in enumerate(zip(WRISTS, ELBOWS)):
-        if k[w, 2] < conf:
-            continue
-        if k[e, 2] >= conf:
-            v = k[w, :2] - k[e, :2]
-            haengt = float(v[1] / (np.linalg.norm(v) + 1e-6))  # 1 = senkrecht nach unten, -1 = nach oben
-            tip = k[w, :2] + 0.35 * v
-        else:
-            haengt, tip = 0.5, k[w, :2]
-        kandidaten[i] = (haengt, float(k[w, 1]), (float(tip[0]), float(tip[1])))
-    if not kandidaten:
+    h = haende(k, conf)
+    if not h:
         return None
-    best = min(kandidaten, key=lambda i: kandidaten[i][:2])
-    if (seite in kandidaten and best != seite and kandidaten[seite][0] < HAND_HAENGT
-            and kandidaten[seite][0] - kandidaten[best][0] < HAND_WECHSEL):
-        best = seite
-    return kandidaten[best][2], best
+    if all(v[1] is not None for v in h.values()):
+        best = min(h, key=lambda i: h[i][1])
+        if seite in h and best != seite and h[seite][1] - h[best][1] < HAND_WECHSEL:
+            best = seite
+    else:
+        best = max(h, key=lambda i: h[i][2])  # die untere
+    return h[best][0], best
 
 
 def person_of(d, shape):
@@ -748,24 +741,27 @@ def selftest():
     near = lambda poly: Vision.near_arm(SimpleNamespace(H=H1), poly)
     assert near([(-30, -30), (30, -30), (30, 30), (-30, 30)]) and not near(stick)
     assert not near([(60, -5), (260, -5), (260, 5), (60, 5)])  # Werkzeug reicht mit einem Ende bis 6 cm an die Basis
-    # Hand: rechter Arm ausgestreckt (Handgelenk weit von der Schulter), linker hängt -> rechte Hand, etwas
-    # hinter dem Handgelenk in Unterarm-Richtung
+    # Hand: linke hängt (Unterarm so lang wie der Oberarm), rechte zeigt zur Kamera (Unterarm im Bild kurz) -> rechte,
+    # etwas hinter dem Handgelenk in Unterarm-Richtung
     k = np.zeros((17, 3), np.float32)
-    for i, (x, y) in {5: (100, 100), 6: (160, 100), 11: (105, 220), 12: (155, 220), 7: (95, 160), 9: (95, 210),
-                      8: (200, 110), 10: (250, 115)}.items():
+    for i, (x, y) in {5: (100, 100), 6: (160, 100), 11: (105, 220), 12: (155, 220), 7: (95, 160), 9: (95, 220),
+                      8: (170, 160), 10: (180, 175)}.items():
         k[i] = (x, y, 0.9)
     (hx, hy), seite = hand(k)
-    assert hx > 250 and abs(hy - 116.75) < 1 and seite == 1, (hx, hy)
-    # hängende Hand verliert auch, wenn sie höher wäre; hingehaltene vor dem Bauch (Unterarm zur Seite) gewinnt
-    k[9] = (60, 170, 0.9)  # linker Unterarm schräg nach unten (~0,27): rechter, fast waagerecht (~0,10), gewinnt
+    assert seite == 1 and abs(hx - 183.5) < 1 and abs(hy - 180.25) < 1, (hx, hy, seite)
+    # erhobene Hand (Unterarm lang nach oben) verliert gegen die zur Kamera zeigende, auch wenn sie höher ist
+    k[9] = (95, 100, 0.9)
     assert hand(k)[1] == 1
-    # Hysterese: links nur etwas weniger hängend als die gewählte rechte -> bei rechts bleiben
-    k[9] = (145, 163, 0.9)  # Unterarm fast waagerecht: hängt ~0,06 < rechts ~0,10
+    # Hysterese: linke nur etwas kürzer als die gewählte rechte -> bei rechts bleiben; deutlich kürzer -> wechseln
+    k[9] = (95, 175, 0.9)   # links 15/60 = 0,25 gegen rechts 18/61 = 0,30
     assert hand(k)[1] == 0 and hand(k, seite=1)[1] == 1
-    k[9] = (95, 112, 0.9)  # linker Unterarm zeigt nach oben: deutlich weniger hängend -> wechseln
+    k[9] = (95, 163, 0.9)   # links 3/60 = 0,05
     assert hand(k, seite=1)[1] == 0
-    k[9] = (95, 210, 0.9)
-    assert hand(k, seite=0)[1] == 1  # gewählte linke hängt jetzt senkrecht: wechselt sofort
+    # ohne Schultern (Verkürzung nicht messbar): die untere Hand
+    k[5:7, 2] = 0.1
+    k[9] = (95, 220, 0.9)
+    assert hand(k)[1] == 0
+    k[5:7, 2] = 0.9
     k[9:11, 2] = 0.1  # keine Handgelenke sichtbar
     assert hand(k) is None
     # Hauptperson: ohne Abstandsmessung die größte Box, mit LiDAR-Abstand die nächste
