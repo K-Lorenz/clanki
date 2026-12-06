@@ -87,14 +87,14 @@ from roarm import BASIS_NULL_GRAD, aufbau  # noqa: E402  Basis-Nullpunkt gedreht
 CAM_IN_ARM = (*aufbau(0.33, 0.0), 0.61 - 0.114)  # m: Vorderkamera; Aufbau: 33 cm vor dem Arm Richtung Tisch, z hoch
 CAM_YAW = 180.0 - BASIS_NULL_GRAD  # Grad: Blickrichtung der Kamera im Arm-System; Aufbau: zum Arm zurück (180°)
 HAND_AHEAD = 0.30   # m: so weit hält man die Hand vor den Körper (LiDAR misst den Körper); 05.12.: 0.25 lag zu weit weg
-REACH = (0.15, 0.40)  # m: waagerechte Reichweite des Arms mit Werkzeug
+REACH = (0.15, 0.35)  # m: waagerechte Reichweite mit Werkzeug; nie ganz ausgestreckt (Konrad 06.12., war 0,40)
 HAND_Z = (0.00, 0.30)  # m: Höhe über der Arm-Basis, in der übergeben wird
 HAND_WAIT = 3.0     # s auf eine Hand warten, sonst Standard-Übergabepose
 HAND_ABOVE = 0.05   # m: Werkzeug so weit über der Handfläche halten (fällt beim Loslassen hinein)
 HAND_FOLLOW_MM = 50.0   # Kalibrierknopf: Werkzeug so nah an der Hand -> Arm bleibt stehen (Konrad 06.12.)
-HAND_VOLL_MM = 200.0    # Kalibrierknopf: ab so viel Abstand fährt der Arm die ganze Abweichung nach, darunter anteilig
+HAND_VOLL_MM = 120.0    # Kalibrierknopf: ab so viel Abstand fährt der Arm die ganze Abweichung nach, darunter anteilig
 HAND_AT_MM = 30.0   # so nah dran zählt als "an der Hand": die erste Fahrt geht immer ganz hin
-HAND_SMOOTH = 0.4   # Anteil der neuen Messung beim Glätten der Handposition (kleiner = ruhiger, träger)
+HAND_SMOOTH = 0.6   # Anteil der neuen Messung beim Glätten der Handposition (kleiner = ruhiger, träger)
 HAND_STALE = 0.8    # s; ältere Hand-Sichtung zählt nicht
 HAND_LIDAR_WIN = math.radians(12)  # ± um die Richtung der Hand (Kamera) bzw. Person: dort sucht der LiDAR
 HAND_LIDAR_AHEAD = 0.10  # m: so weit vor dem Körper zählt der nächste LiDAR-Punkt als hingehaltene Hand

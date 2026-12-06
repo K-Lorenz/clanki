@@ -86,7 +86,8 @@ SPEED_DOWN = 0.4   # aufs Werkzeug absenken (schneller schoss er unten übers Zi
 SPEED_LIFT = 0.12  # die ersten LIFT_MM mit Werkzeug: vorsichtig losreißen (schnell war zu ruppig, 05.12.)
 SPEED_CARRY = 1.5  # mit Werkzeug weiter
 SPEED_PUSH = 0.3   # Werkzeug auf dem Tisch schieben (zum Drehen): langsam, damit es nicht wegspringt
-SPEED_HAND = 0.6   # zur Hand und ihr nach: unter 1, damit die Firmware weich beschleunigt/bremst (Konrad 06.12.)
+SPEED_HAND = 1.0   # zur Hand und ihr nach: höchstens 1, damit die Firmware weich beschleunigt/bremst (Konrad 06.12.)
+SPEED_SCHWENK = 2.5  # Kalibrierknopf: Basisdrehung nah an der Achse (Arm eingezogen) darf schnell sein (Konrad 06.12.)
 LIFT_MM = 40.0
 MOVE_TIMEOUT = 8.0  # s
 SETTLE = 0.2       # s unten zur Ruhe kommen, bevor der Greifer schließt
@@ -431,7 +432,7 @@ class RoArm:
             n = max(1, math.ceil(abs(a1 - a0) / SCHWENK_AB))
             for k in range(n + 1):
                 a = math.radians(a0 + (a1 - a0) * k / n)
-                if self.move(SCHWENK_R * math.cos(a), SCHWENK_R * math.sin(a), hz, spd=spd,
+                if self.move(SCHWENK_R * math.cos(a), SCHWENK_R * math.sin(a), hz, spd=SPEED_SCHWENK,
                              handover_motion=handover_motion) is False:
                     return False
         return self.move(x, y, z, spd=spd, handover_motion=handover_motion)
