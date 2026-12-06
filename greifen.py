@@ -307,6 +307,20 @@ def gesperrt(zonen, ziel, start=None):
     return None
 
 
+def drehen(daten, grad):
+    """Gespeicherte Einmessung in ein um grad gedrehtes Arm-Koordinatensystem umrechnen (Basis-Nullpunkt per T:110
+    verschoben): alle Arm-x/y um -grad drehen. Bildpunkte, Höhen, Versatz quer/entlang und Winkel zur Armrichtung
+    bleiben. -> neue Daten."""
+    a = math.radians(-grad)
+    rot = lambda x, y: [round(x * math.cos(a) - y * math.sin(a), 2), round(x * math.sin(a) + y * math.cos(a), 2)]
+    d = json.loads(json.dumps(daten))
+    d["punkte"] = [[u, v, *rot(x, y), z] for u, v, x, y, z in d.get("punkte", [])]
+    d["griffe"] = [[*rot(g[0], g[1]), *g[2:]] for g in d.get("griffe", [])]
+    d["sperrzonen"] = [[[*rot(x, y), z] for x, y, z in zone] for zone in d.get("sperrzonen", [])]
+    d["hand"] = [[*rot(h[0], h[1]), h[2], *rot(h[3], h[4]), h[5]] for h in d.get("hand", [])]
+    return d
+
+
 def winkel_grad(x, y, achse):
     """Schräglage mit Vorzeichen: Werkzeugachse gegen Armrichtung am Greifpunkt, -90..90° (links positiv)."""
     return math.degrees(math.remainder(achse - math.atan2(y, x), math.pi))
@@ -397,6 +411,17 @@ def selftest():
     assert gesperrt(klotz, (400, 100, 0), start=(200, 100, 0)) is None   # darüber hinweg
     assert gesperrt(klotz, (200, -100, 10), start=(300, 100, -60)) is None  # steht drin: heraus erlaubt
     assert gesperrt(klotz, (310, 100, -70), start=(300, 100, -60)) == 0     # ... aber nicht zu einem Ziel drin
+    # Basis-Nullpunkt gedreht: Punkte drehen mit, Abbildung Pixel -> Arm dreht sich genauso
+    vorher = Einmessung({"punkte": punkte, "griffe": [[250, 0, 3, 4, 5, 10]], "sperrzonen": [[[300, 0, 0]]] * 1,
+                         "hand": [[-300, 0, 100, -310, 5, 90]]})
+    nachher = Einmessung(drehen(vorher.daten(), 90))
+    bild_u, bild_v = punkte[4][:2]
+    x0, y0 = vorher.arm_mm((bild_u, bild_v))
+    x1, y1 = nachher.arm_mm((bild_u, bild_v))
+    assert abs(x1 - y0) < 0.1 and abs(y1 + x0) < 0.1, ((x0, y0), (x1, y1))  # um -90° gedreht
+    assert nachher.griffe[0][:2] == [0.0, -250.0] and nachher.griffe[0][2:] == [3, 4, 5, 10]
+    assert nachher.sperrzonen[0][0] == [0.0, -300.0, 0] and nachher.hand[0][:2] == [0.0, 300.0]
+    assert max(nachher.fehler) < 0.01
     hand = Einmessung({"hand": [[300, 0, 100, 320, 10, 90], [350, 50, 120, 372, 58, 112]]})
     hv, st = hand.hand_versatz()
     assert hv == [21.0, 9.0, -9.0] and st < 2, (hv, st)

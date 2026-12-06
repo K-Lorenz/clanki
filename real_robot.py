@@ -83,8 +83,9 @@ def load_front_calib():
 
 # Übergabe an die Hand (Vorderkamera, Pose-Modell). Kalibrierknöpfe – an der echten Montage nachmessen:
 # Die Vorderkamera sitzt 33 cm vor der Armbasis. Sie blickt zur Übergabeseite hinter dem Arm.
-CAM_IN_ARM = (0.33, 0.0, 0.61 - 0.114)  # m: Vorderkamera im Arm-System (x = Arm geradeaus, y links, z hoch)
-CAM_YAW = 180.0     # Grad: Blickrichtung der Kamera im Arm-System (links positiv)
+from roarm import BASIS_NULL_GRAD, aufbau  # noqa: E402  Basis-Nullpunkt gedreht (06.12.)
+CAM_IN_ARM = (*aufbau(0.33, 0.0), 0.61 - 0.114)  # m: Vorderkamera; Aufbau: 33 cm vor dem Arm Richtung Tisch, z hoch
+CAM_YAW = 180.0 - BASIS_NULL_GRAD  # Grad: Blickrichtung der Kamera im Arm-System; Aufbau: zum Arm zurück (180°)
 HAND_AHEAD = 0.30   # m: so weit hält man die Hand vor den Körper (LiDAR misst den Körper); 05.12.: 0.25 lag zu weit weg
 REACH = (0.15, 0.40)  # m: waagerechte Reichweite des Arms mit Werkzeug
 HAND_Z = (0.00, 0.30)  # m: Höhe über der Arm-Basis, in der übergeben wird
@@ -2502,10 +2503,14 @@ elif __name__ == "__main__":
                            lidar=SimpleNamespace(points=[]))
     x, y, z = RealRobot.hand_target(fake)
     off = math.radians(FRONT_OFFSET)  # kalibrierte Verdrehung der Kamera verschiebt die Mitte etwas
-    want = CAM_IN_ARM[0] - 0.6
+    b = math.radians(BASIS_NULL_GRAD)
+    zurueck = lambda x, y: (x * math.cos(b) - y * math.sin(b), x * math.sin(b) + y * math.cos(b))
+    x, y = zurueck(x, y)  # in den ursprünglichen Aufbau zurückdrehen
+    want = 0.33 - 0.6
     assert x < 0 and abs(x - want * 1000) < 30 and abs(math.atan2(y, -x)) < abs(off) + 0.12, (x, y, z)
     fake._hand = ((1100, 300), (960, 1280), time.monotonic())  # Hand rechts oben im Bild
     x2, y2, z2 = RealRobot.hand_target(fake)
+    x2, y2 = zurueck(x2, y2)
     assert y2 > y and z2 >= z, (x2, y2, z2)
     fake._hand = ((640, 480), (960, 1280), time.monotonic() - 5)
     fake.person = lambda: None

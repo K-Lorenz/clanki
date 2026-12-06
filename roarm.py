@@ -58,11 +58,23 @@ SCHWENK_AB = 45.0  # Kalibrierknopf: Grad Basisdrehung, ab denen das Werkzeug er
 SCHWENK_R = 150.0  # Kalibrierknopf: mm Abstand zur Achse beim Schwenken (kein Roundhouse-Kick mit ausgestrecktem Arm)
 SCHWENK_Z = 150.0  # Kalibrierknopf: mm Mindesthöhe beim Schwenken
 NAHT = 30.0        # Kalibrierknopf: so weit (Grad) jenseits von ±180° bleibt der Arm an der Naht statt herumzuschwenken
-HANDOVER = (-300.0, 0.0, 200.0)       # mm: Übergabepose ohne gesehene Hand hinter dem Arm
+# Basis-Nullpunkt: am 06.12. per {"T":110,"xAxisAngle":-45} um 45° gegen den Uhrzeigersinn gedreht (im Servo
+# gespeichert), damit die Naht bei ±180° hinten rechts liegt statt genau hinter dem Arm, wo die Person steht.
+# Maße unten sind im ursprünglichen Aufbau (x = Richtung Tisch) gemessen und werden hiermit umgerechnet.
+BASIS_NULL_GRAD = 45.0
+
+
+def aufbau(x, y):
+    """Punkt im ursprünglichen Aufbau (x zum Tisch, y links) -> Arm-Koordinaten mit gedrehtem Basis-Nullpunkt."""
+    a = math.radians(-BASIS_NULL_GRAD)
+    return x * math.cos(a) - y * math.sin(a), x * math.sin(a) + y * math.cos(a)
+
+
+HANDOVER = (*aufbau(-300.0, 0.0), 200.0)  # mm: Übergabepose ohne gesehene Hand hinter dem Arm (Aufbau: x -300)
 # Ruhepose (rad, per Gelenkwinkel T:102): Oberarm senkrecht hoch, Unterarm senkrecht nach unten eingeklappt - steht
 # schmal neben dem Sockel und stört die Tischkamera nicht (Konrad 05.12.). base, shoulder (+ = runter), elbow (+ = runter,
 # 1.57 = waagerecht, 3.14 = senkrecht nach unten). Kalibrierknopf
-REST = (0.0, 0.0, 3.14)
+REST = (math.radians(-BASIS_NULL_GRAD), 0.0, 3.14)  # Basis zeigt wie vorher Richtung Tisch
 # Geschwindigkeiten (Firmware "spd", linear: 2x Wert = 2x so schnell; Beispiel dort 0.25). Jede Fahrt der Firmware
 # beschleunigt und bremst sanft (Bezier). Tragend begrenzt man die Beschleunigung, sonst rutscht das Werkzeug raus:
 # langsam losreißen, dann zügig.
