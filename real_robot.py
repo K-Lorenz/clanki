@@ -1766,7 +1766,7 @@ def greifen_aktion(robot, brain, action, data):
             threading.Thread(target=fahren, daemon=True).start()
             return "Fahre die Punkte an …"
         if action == "test":
-            from brain import PUSH_MIN_GAIN, PUSH_TRIES
+            from brain import PICK_TRIES, PUSH_MIN_GAIN, PUSH_TRIES
             name = data.get("name")
             if not e.fertig:
                 return "Erst einmessen."
@@ -1823,27 +1823,39 @@ def greifen_aktion(robot, brain, action, data):
                                               f"({test['drehungen'] or 'kein Stoß möglich'}).")
                             arm.rest()
                             return
-                        pos = robot.tools().get(name)
-                        if pos is None:
-                            GREIFEN["msg"] = f"Greiftest {name}: nach dem Drehen nicht mehr erkannt."
-                            return
-                        roh = e.roh(pos[0] * 1000, pos[1] * 1000)
-                        target = e.ziel(pos[0] * 1000, pos[1] * 1000)
-                        test["greifpunkt"], test["ziel"] = [round(v, 1) for v in roh], [round(v, 1) for v in target]
-                        test["versatz"] = [round(v, 1) for v in e.versatz_bei(*roh[:2])]
-                        ablage = target
-                        if data.get("umsetzen"):  # Serie: woanders ablegen, jeder Versuch an einer neuen Stelle
-                            import random
-                            andere = [(q[0] * 1000, q[1] * 1000) for n, q in robot.tools(max_age=30).items() if n != name]
-                            frei = greifen.ablageplatz(e.punkte, andere, random.Random())
-                            if frei:
-                                ablage = (*frei, e.tisch_z(*frei) + e.versatz[2])
-                        test["ablage"] = [round(v, 1) for v in ablage]
-                        ok = test["gehalten"] = arm.pick(*target, schritt=bild)
-                        test["korrektur"] = getattr(arm, "korrektur", None)
-                        time.sleep(1.0)
-                        arm.place(*ablage)
-                        arm.rest()
+                        test["versuche"] = 0
+                        for versuch in range(PICK_TRIES):  # Fehlgriff: Ruhepose, neu erkennen, nochmal (wie "bring")
+                            pos = robot.tools().get(name)
+                            if pos is None:
+                                GREIFEN["msg"] = f"Greiftest {name}: nicht mehr erkannt (Versuch {versuch + 1})."
+                                arm.rest()
+                                return
+                            roh = e.roh(pos[0] * 1000, pos[1] * 1000)
+                            target = e.ziel(pos[0] * 1000, pos[1] * 1000)
+                            test["greifpunkt"] = [round(v, 1) for v in roh]
+                            test["ziel"] = [round(v, 1) for v in target]
+                            test["versatz"] = [round(v, 1) for v in e.versatz_bei(*roh[:2])]
+                            test["versuche"] = versuch + 1
+                            ok = test["gehalten"] = arm.pick(*target, schritt=bild)
+                            test["korrektur"] = getattr(arm, "korrektur", None)
+                            if ok:
+                                break
+                            arm.grip(False)
+                            arm.rest()
+                            bild(f"Fehlgriff {versuch + 1}")
+                        if ok:
+                            ablage = target
+                            if data.get("umsetzen"):  # Serie: woanders ablegen, jeder Versuch an einer neuen Stelle
+                                import random
+                                andere = [(q[0] * 1000, q[1] * 1000)
+                                          for n, q in robot.tools(max_age=30).items() if n != name]
+                                frei = greifen.ablageplatz(e.punkte, andere, random.Random())
+                                if frei:
+                                    ablage = (*frei, e.tisch_z(*frei) + e.versatz_bei(*frei)[2])
+                            test["ablage"] = [round(v, 1) for v in ablage]
+                            time.sleep(1.0)
+                            arm.place(*ablage)
+                            arm.rest()
                     with open(os.path.join(GRASPLOG, "greiftests.jsonl"), "a") as f:
                         f.write(json.dumps({"zeit": stamp, **test}) + "\n")
                     d = "–"
@@ -1854,7 +1866,8 @@ def greifen_aktion(robot, brain, action, data):
                                       f"{roh[2]:.0f}; Versatz hier quer {test['versatz'][0]:+.0f} / entlang "
                                       f"{test['versatz'][1]:+.0f} / Höhe {test['versatz'][2]:.0f} → Ziel x {target[0]:.0f} / y {target[1]:.0f} / z "
                                       f"{target[2]:.0f} mm; Arm unten {d} vom Ziel (nachkorrigiert um "
-                                      f"{test['korrektur']} mm); " + ("gehalten." if ok else "daneben (Greifer ganz zu)."))
+                                      f"{test['korrektur']} mm); Versuch {test['versuche']}/{PICK_TRIES}: "
+                                      + ("gehalten." if ok else "daneben (Greifer ganz zu)."))
                     log(GREIFEN["msg"])
                 except Exception as exc:
                     GREIFEN["msg"] = f"Arm-Fehler: {exc}"
