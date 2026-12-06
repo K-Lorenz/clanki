@@ -44,6 +44,9 @@ Z_FLOOR = None      # mm: tiefster erlaubter Punkt (tiefste Tischstelle + TABLE_
 TABLE_CLEAR = 3.0   # mm: so weit bleibt der Greifer immer über der eingemessenen Tischfläche (er knallte sonst auf)
 
 
+SPERRZONEN = []    # greifen.sperrzone(...) je Zone; real_robot setzt sie aus der Einmessung
+
+
 def set_table_height(z_table_mm):
     """Tiefste Stelle der eingemessenen Tischfläche (greifen.py) übernehmen."""
     global Z_ABOVE, Z_FLOOR
@@ -143,6 +146,7 @@ class RoArm:
         self._feedback_stamp = None
         self._arm_light_enabled = None
         self._manual = False
+        self._letztes_ziel = None  # zuletzt befohlenes XYZ (Start der nächsten Strecke für die Sperrzonen-Prüfung)
         # RTS/DTR nicht schalten: sonst startet der ESP32 im Arm beim Öffnen neu (so auch die Waveshare-Beispiele).
         # Echter Port: Leitungen schon VOR dem Öffnen auf aus, sonst gibt es beim Öffnen einen kurzen Reset-Puls
         if serial_cls is None:
@@ -281,9 +285,16 @@ class RoArm:
             z = max(z, Z_FLOOR)  # nie in den Tisch, egal was eingestellt ist
         with self._io_lock:
             goal = (round(x, 1), round(y, 1), math.ceil(z * 10) / 10)
+            if SPERRZONEN:
+                import greifen
+                start = self._letztes_ziel or self.pos
+                if (k := greifen.gesperrt(SPERRZONEN, goal, start)) is not None:
+                    raise MotionDenied(f"Sperrzone {k + 1}: Fahrt nach x {goal[0]:.0f} / y {goal[1]:.0f} / "
+                                       f"z {goal[2]:.0f} mm gesperrt.")
             if self.send(T=104, x=goal[0], y=goal[1], z=goal[2], t=self.t, spd=spd,
                          handover_motion=handover_motion) is False:
                 return False
+            self._letztes_ziel = goal
             if not wait:
                 return True
             return self.wait() is not None
@@ -428,7 +439,7 @@ class RoArm:
         if confirm_open:
             self._confirm_release_pose(("b", "s", "e"), REST, math.radians(1))
         self._feedback_stamp = None
-        self.pos = None  # in Ruhepose: nicht über dem Tisch (die Werkzeugerkennung blendet dann keinen Arm aus)
+        self.pos = self._letztes_ziel = None  # in Ruhepose: nicht über dem Tisch (Werkzeugerkennung blendet keinen Arm aus)
 
     def _confirm_release_pose(self, axes, target, tolerance):
         deadline = time.monotonic() + 1.5
@@ -535,6 +546,20 @@ def selftest():
         pass
     arm.torque(True)
     assert not arm.loose
+    # Sperrzone: Fahrt hinein wird vor dem Senden abgelehnt, daneben erlaubt
+    import greifen
+    global SPERRZONEN
+    SPERRZONEN = [greifen.sperrzone([[280, 80, -30], [320, 80, -30], [320, 120, -30]])]
+    arm.move(250, 200, 100)
+    gesendet = len(arm.s.sent)
+    try:
+        arm.move(300, 95, -80)
+        raise AssertionError("Fahrt in die Sperrzone muss abgelehnt werden")
+    except MotionDenied:
+        pass
+    assert len(arm.s.sent) == gesendet, "abgelehnte Fahrt darf nichts senden"
+    arm.move(250, 0, 100)
+    SPERRZONEN = []
     assert dt is not None and p[:2] == (250, -40), (p, dt)
     print("ok")
 

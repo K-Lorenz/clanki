@@ -109,6 +109,7 @@ def load_table_height():
     import greifen
     import roarm
     e = greifen.Einmessung.laden()
+    roarm.SPERRZONEN = [greifen.sperrzone(z) for z in e.sperrzonen if len(z) >= 3]
     if e.fertig:
         roarm.set_table_height(e.tiefster_tisch())
         log(f"Tisch eingemessen ({len(e.punkte)} Punkte): nie tiefer als {roarm.Z_FLOOR:.0f} mm")
@@ -677,7 +678,7 @@ class RealRobot:
 
     def grasp_problem(self, name):
         """Kann der Greifer das Werkzeug so packen, wie es zuletzt erkannt wurde?
-        -> None, "reach" (Arm kommt nicht hin), "skew" (zu schräg) oder "wide" (zu breit)."""
+        -> None, "zone" (Greifpunkt in einer Sperrzone), "skew" (zu schräg) oder "wide" (zu breit)."""
         import greifen
         import vision
         with self._detect_lock:
@@ -686,8 +687,10 @@ class RealRobot:
                 return None
             d = max(dets, key=lambda d: d["conf"])
             x, y = vision.to_table(self._table[0].H, d["center"])
-            if not greifen.REICHWEITE[0] <= math.hypot(x, y) * 1000 <= greifen.REICHWEITE[1]:
-                return "reach"
+            import roarm
+            z = self.greifen.tisch_z(x * 1000, y * 1000) if self.greifen.fertig else -1e6
+            if roarm.SPERRZONEN and greifen.gesperrt(roarm.SPERRZONEN, (x * 1000, y * 1000, z)) is not None:
+                return "zone"
             return vision.grasp_check(self._table[0].H, d["poly"], d["center"], d["angle"])
 
     def _werkzeuglage(self, name):
@@ -908,8 +911,11 @@ class RealRobot:
                                 or (selection is not None and not self._recipient_ready(selection))):
                             break
                         if not getattr(self, "_arm_jobs", 0):  # z. B. ausstehendes Loslassen zuerst ausführen
-                            self.arm_dev.move(*t, spd=roarm.SPEED_HAND, handover_motion=motion)
-                            last = t
+                            try:
+                                self.arm_dev.move(*t, spd=roarm.SPEED_HAND, handover_motion=motion)
+                                last = t
+                            except roarm.MotionDenied:
+                                pass  # Hand hinter einer Sperrzone: stehen bleiben, nicht abbrechen
                     except Exception as exc:
                         self._arm_failed(exc)
                         return
@@ -1501,7 +1507,8 @@ def teach_save(robot, form):
 
 
 # --- Greifen: Einmessen von Hand, geführte Griffe, Greiftest (greifen.py rechnet) ---
-GREIFEN = {"px": None, "roh": None, "werkzeug": None, "griffe": [], "msg": "", "test": None, "bilder": [], "marken": []}
+GREIFEN = {"px": None, "roh": None, "werkzeug": None, "griffe": [], "msg": "", "test": None, "bilder": [], "marken": [],
+           "sperr_entwurf": []}
 
 
 def greifen_frei(robot, brain):
@@ -1558,6 +1565,16 @@ def greifen_bild(robot):
             cv2.line(img, to_px(g[0] - 25 * math.cos(a), g[1] - 25 * math.sin(a)),
                      to_px(g[0] + 25 * math.cos(a), g[1] + 25 * math.sin(a)), (255, 120, 0), 2)
             cv2.putText(img, f"G{i + 1}", to_px(g[0] + 8, g[1]), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 120, 0), 2)
+        import greifen as g_
+        for k, zone in enumerate(e.sperrzonen):  # Sperrzonen (rot) samt Abstand
+            if len(zone) >= 3:
+                hull = g_.sperrzone(zone)[0].reshape(-1, 2)
+                pts = np.int32([to_px(*q) for q in hull])
+                cv2.polylines(img, [pts], True, (0, 0, 230), 3)
+                cv2.putText(img, f"Sperrzone {k + 1}", tuple(int(v) for v in pts.mean(0)), cv2.FONT_HERSHEY_SIMPLEX, 0.6,
+                            (0, 0, 230), 2)
+        for q in GREIFEN["sperr_entwurf"]:
+            cv2.drawMarker(img, to_px(*q[:2]), (0, 0, 230), cv2.MARKER_TILTED_CROSS, 18, 2)
         if robot.arm_dev is not None and robot.arm_dev.loose and (p := robot.arm_dev.position()):
             cv2.drawMarker(img, to_px(*p[:2]), (255, 255, 0), cv2.MARKER_TILTED_CROSS, 26, 3)
     return cv2.imencode(".jpg", img)[1].tobytes()
@@ -1571,6 +1588,7 @@ def greifen_status(robot):
             "px": GREIFEN["px"], "werkzeug": GREIFEN["werkzeug"], "griffe": len(e.griffe),
             "werkzeuge": sorted({d["name"] for d in robot.table_dets if d["name"] in TOOLS}),
             "test": GREIFEN["test"], "bilder": [label for label, _ in GREIFEN["bilder"]],
+            "sperrzonen": len(e.sperrzonen), "sperr_entwurf": len(GREIFEN["sperr_entwurf"]),
             "arm": robot.arm, "haelt": robot.holding, "manuell": getattr(robot, "manual_grip", False),
             "backe": (getattr(robot.arm_dev, "last_fb", None) or {}).get("t") if robot.arm_dev else None}
 
@@ -1666,6 +1684,22 @@ def greifen_aktion(robot, brain, action, data):
         robot._tools_cache, robot.table_dets = None, []
         return ("Leerer Tisch gemerkt. Ab jetzt zählt als Werkzeug nur, was sich davon unterscheidet. Nach Licht- oder "
                 "Kamera-Änderung neu merken.")
+    if action == "sperr_weg":
+        e.sperrzonen = []
+        GREIFEN["sperr_entwurf"] = []
+        _speichern(robot, e)
+        return "Alle Sperrzonen gelöscht."
+    if action == "sperr_verwerfen":
+        GREIFEN["sperr_entwurf"] = []
+        return "Angefangene Sperrzone verworfen."
+    if action == "sperr_speichern":
+        if len(GREIFEN["sperr_entwurf"]) < 3:
+            return "Für eine Sperrzone mindestens 3 Randpunkte übernehmen."
+        e.sperrzonen.append(GREIFEN["sperr_entwurf"])
+        GREIFEN["sperr_entwurf"] = []
+        _speichern(robot, e)
+        return (f"Sperrzone {len(e.sperrzonen)} gespeichert (bis {max(q[2] for q in e.sperrzonen[-1]):.0f} mm hoch, "
+                f"{greifen.SPERR_ABSTAND:.0f} mm Abstand rundum). Gilt sofort.")
     if action == "greifpunkte_weg":
         import table
         name = data.get("name")
@@ -1720,6 +1754,13 @@ def greifen_aktion(robot, brain, action, data):
             worst = max(e.fehler)
             return (f"Punkt {len(e.punkte)} gespeichert. Größter Restfehler {worst:.1f} mm"
                     + (" – rote Punkte löschen und neu messen." if worst > greifen.GUT_MM else "."))
+        if action == "sperr_punkt":
+            p = arm.position()
+            if p is None:
+                return "Arm antwortet nicht."
+            GREIFEN["sperr_entwurf"].append([round(v, 1) for v in p])
+            return (f"Sperrpunkt {len(GREIFEN['sperr_entwurf'])} übernommen (x {p[0]:.0f} / y {p[1]:.0f} / z {p[2]:.0f} mm). "
+                    f"Nächste Ecke/Kante, ab 3 Punkten „Sperrzone speichern“.")
         if action == "zeigen":
             name = data.get("name")
             if not e.fertig:
@@ -1802,8 +1843,8 @@ def greifen_aktion(robot, brain, action, data):
                 return "Erst einmessen."
             if robot.tools().get(name) is None:
                 return f"{name} gerade nicht erkannt."
-            if (problem := robot.grasp_problem(name)) in ("wide", "reach"):
-                return f"{name}: " + ("zu breit für den Greifer." if problem == "wide" else "außer Reichweite des Arms.")
+            if (problem := robot.grasp_problem(name)) in ("wide", "zone"):
+                return f"{name}: " + ("zu breit für den Greifer." if problem == "wide" else "liegt in einer Sperrzone.")
             test = GREIFEN["test"] = {"werkzeug": name, "versatz": None, "greifpunkt": None, "ziel": None,
                                       "arm_unten": None, "gehalten": None, "drehungen": []}
             GREIFEN["bilder"] = []
@@ -1881,7 +1922,8 @@ def greifen_aktion(robot, brain, action, data):
                                 import random
                                 andere = [(q[0] * 1000, q[1] * 1000)
                                           for n, q in robot.tools(max_age=30).items() if n != name]
-                                frei = greifen.ablageplatz(e.punkte, andere, random.Random())
+                                frei = greifen.ablageplatz(e.punkte, andere, random.Random(),
+                                                           [greifen.sperrzone(z) for z in e.sperrzonen if len(z) >= 3])
                                 if frei:
                                     ablage = (*frei, e.tisch_z(*frei) + e.versatz_bei(*frei)[2])
                             test["ablage"] = [round(v, 1) for v in ablage]
@@ -1962,6 +2004,15 @@ Ein neuer Griff an fast derselben Stelle und Lage ersetzt den alten.</p>
 <div class=actions><select id=werkzeug>{tools}</select><button class=secondary data-a=zeigen>zeigen</button>
 <button data-a=locker>Arm locker</button><button data-a=greifen>Greifen</button></div>
 <div class=actions><button class="secondary outline" data-a=griffe_weg>Griffe und Versatz verwerfen</button></div></details>
+<details open><summary><strong>Sperrzonen</strong></summary>
+<p class=hint>Arm festhalten, „Arm locker“, Greifer an die äußeren Ecken/Kanten des Hindernisses führen (an der
+höchsten Stelle mindestens einmal), je „Sperrpunkt übernehmen“, dann „Sperrzone speichern“. Die Zone reicht vom Tisch
+bis zum höchsten Punkt, rundum und darüber kommen 1,5 cm Abstand dazu. Der Arm fährt nie hinein; ein Werkzeug darin
+wird erkannt, aber nicht gegriffen.</p>
+<div class=actions><button data-a=locker>Arm locker</button><button data-a=sperr_punkt>Sperrpunkt übernehmen</button>
+<button data-a=sperr_speichern>Sperrzone speichern</button><button class=secondary data-a=fest>Arm fest</button></div>
+<div class=actions><button class="secondary outline" data-a=sperr_verwerfen>Angefangene verwerfen</button>
+<button class="secondary outline" data-a=sperr_weg>Alle Sperrzonen löschen</button></div></details>
 <details open><summary><strong>3 · Greiftest</strong></summary>
 <p class=hint>Clanki greift das gewählte Werkzeug mit der Einmessung, hebt es an und legt es wieder ab.</p>
 <div class=actions><button class=secondary data-a=erkennen>Werkzeuge erkennen</button>
@@ -1976,6 +2027,7 @@ function show(s) {{
   const p = s.punkte.map((f, i) => `${{i + 1}}: ${{f === null ? "–" : f + " mm"}}`).join(" · ");
   info.textContent = `${{s.fertig ? "Eingemessen" : "Nicht eingemessen"}} · Punkte ${{p || "keine"}} · Versatz quer ` +
     `${{s.versatz[0]}} / entlang ${{s.versatz[1]}} / Höhe ${{s.versatz[2]}} mm (Mittel) · Kalibriergriffe ${{s.griffe}}/5` +
+    ` · Sperrzonen ${{s.sperrzonen}}` + (s.sperr_entwurf ? ` (+${{s.sperr_entwurf}} Punkte angefangen)` : "") +
     (s.locker ? " · Motoren LOCKER" : "") + (s.laeuft ? " · Arm fährt" : "") +
     (s.werkzeuge.length ? " · erkannt: " + s.werkzeuge.join(", ") : "");
   testwerte.hidden = !s.test;

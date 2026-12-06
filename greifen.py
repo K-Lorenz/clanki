@@ -26,7 +26,8 @@ LOCK = threading.RLock()  # Einmessung lesen/schreiben und Bedienhandlungen am A
 MIN_PUNKTE = 4        # weniger: keine Homographie
 GUT_MM = 5.0          # Kalibrierknopf: Restfehler je Punkt darüber = rot, neu messen
 MAX_SCHRAEG = 45.0    # Kalibrierknopf: Grad zwischen Werkzeugachse und Armrichtung, bis zu denen gegriffen wird
-REICHWEITE = (100.0, 430.0)  # Kalibrierknopf: mm Abstand Greifpunkt - Arm-Basis, in dem der Arm greifen kann
+SPERR_ABSTAND = 15.0  # Kalibrierknopf: mm Sicherheitsabstand rund um (und über) jede Sperrzone
+SPERR_SCHRITT = 5.0   # mm: so dicht wird eine Fahrstrecke gegen die Zonen geprüft
 MAX_OEFFNUNG = 60.0   # Kalibrierknopf: mm Öffnungsweite des Greifers
 HOEHE = 10.0          # Kalibrierknopf: mm Greifhöhe über dem Tisch, bis Griffe eingelernt sind
 ANZAHL_GRIFFE = 5     # empfohlene Kalibriergriffe, über den Tisch verteilt
@@ -92,6 +93,7 @@ class Einmessung:
         self.versatz = list(map(float, daten.get("versatz", [0.0, 0.0, HOEHE])))
         # alte Griffe ohne Winkel zählen als radial gelegt (0°)
         self.griffe = [list(map(float, g)) + [0.0] * (6 - len(g)) for g in daten.get("griffe", [])]
+        self.sperrzonen = [[list(map(float, p)) for p in z] for z in daten.get("sperrzonen", [])]  # [[x, y, z], ...]
         self.H, self.ebene, self.fehler = passen(self.punkte)
 
     @classmethod
@@ -103,7 +105,7 @@ class Einmessung:
         return self.H is not None
 
     def daten(self):
-        return {"punkte": self.punkte, "griffe": self.griffe, "versatz": self.versatz}
+        return {"punkte": self.punkte, "griffe": self.griffe, "versatz": self.versatz, "sperrzonen": self.sperrzonen}
 
     def H_m(self):
         """Pixel -> Arm in Metern (für vision.to_table)."""
@@ -222,9 +224,9 @@ ABLAGE_REICHWEITE = (150.0, 380.0)  # Kalibrierknopf: mm von der Arm-Basis
 ABLAGE_ABSTAND = 80.0  # Kalibrierknopf: mm zu anderen Werkzeugen
 
 
-def ablageplatz(punkte, belegt, rng):
+def ablageplatz(punkte, belegt, rng, zonen=()):
     """Zufällige freie Stelle (x, y) mm zum Ablegen: im eingemessenen Bereich (konvexe Hülle der Punkte, ABLAGE_RAND
-    eingerückt), in Reichweite, weit genug von belegt [(x, y)]. -> (x, y) oder None."""
+    eingerückt), in Reichweite, weit genug von belegt [(x, y)] und außerhalb der Sperrzonen. -> (x, y) oder None."""
     import cv2
     hull = cv2.convexHull(np.float32([p[2:4] for p in punkte]))
     xy = np.array([p[2:4] for p in punkte])
@@ -233,7 +235,8 @@ def ablageplatz(punkte, belegt, rng):
         x, y = rng.uniform(lo[0], hi[0]), rng.uniform(lo[1], hi[1])
         if (cv2.pointPolygonTest(hull, (float(x), float(y)), True) >= ABLAGE_RAND
                 and ABLAGE_REICHWEITE[0] <= math.hypot(x, y) <= ABLAGE_REICHWEITE[1]
-                and all(math.dist((x, y), b) >= ABLAGE_ABSTAND for b in belegt)):
+                and all(math.dist((x, y), b) >= ABLAGE_ABSTAND for b in belegt)
+                and gesperrt(zonen, (x, y, -1e6)) is None):
             return float(x), float(y)
     return None
 
@@ -264,6 +267,33 @@ def stoss_plan(greifpunkt, achse, enden):
     weg = min(abs(d * drehung), STOSS_MAX)
     start, ende = ansatz - STOSS_ANLAUF * n, ansatz + weg * n
     return tuple(map(float, start)), tuple(map(float, ende)), math.degrees(drehung)
+
+
+def sperrzone(punkte):
+    """Angefahrene Randpunkte [[x, y, z], ...] (mm) -> (konvexe Hülle in x/y, Oberkante z). Die Zone reicht vom Tisch
+    bis zur Oberkante; darüber (mit SPERR_ABSTAND) darf der Arm hinweg."""
+    import cv2
+    p = np.float32(punkte)
+    return cv2.convexHull(np.ascontiguousarray(p[:, :2])), float(p[:, 2].max())
+
+
+def gesperrt(zonen, ziel, start=None):
+    """Berührt der Greifer auf dem Weg start -> ziel (gerade Strecke; ohne start nur das Ziel) eine Sperrzone samt
+    SPERR_ABSTAND? zonen = [sperrzone(...)]. -> Index der Zone oder None."""
+    import cv2
+    b = np.array(ziel, float)
+
+    def drin(p, hull, oben):
+        return p[2] < oben + SPERR_ABSTAND and cv2.pointPolygonTest(hull, (float(p[0]), float(p[1])), True) > -SPERR_ABSTAND
+
+    for k, (hull, oben) in enumerate(zonen):
+        a = np.array(start, float) if start is not None else b
+        if drin(a, hull, oben):
+            a = b  # steht schon drin (z. B. nach dem Anlernen): heraus darf er, nur das Ziel zählt
+        n = max(1, int(np.linalg.norm(b - a) / SPERR_SCHRITT))
+        if any(drin(a + s * (b - a), hull, oben) for s in np.linspace(0, 1, n + 1)):
+            return k
+    return None
 
 
 def winkel_grad(x, y, achse):
@@ -346,6 +376,16 @@ def selftest():
     winkel_vorher = math.atan2(-80, 0)
     nach = (ende[0] - 250, ende[1])
     assert abs(math.remainder(math.atan2(nach[1], nach[0]), math.pi)) < abs(math.remainder(winkel_vorher, math.pi))
+    # Sperrzone: Klotz 40 x 40 mm bei (300, 100), 60 mm hoch (Tisch bei -90)
+    klotz = [sperrzone([[280, 80, -30], [320, 80, -30], [320, 120, -30], [280, 120, -35]])]
+    assert gesperrt(klotz, (300, 100, -80)) == 0                      # mitten drin
+    assert gesperrt(klotz, (300, 130, -80)) == 0                      # 10 mm daneben: im Abstand
+    assert gesperrt(klotz, (300, 140, -80)) is None                   # 20 mm daneben: frei
+    assert gesperrt(klotz, (300, 100, 0)) is None                     # weit darüber
+    assert gesperrt(klotz, (400, 100, -80), start=(200, 100, -80)) == 0  # Strecke quer hindurch
+    assert gesperrt(klotz, (400, 100, 0), start=(200, 100, 0)) is None   # darüber hinweg
+    assert gesperrt(klotz, (200, -100, 10), start=(300, 100, -60)) is None  # steht drin: heraus erlaubt
+    assert gesperrt(klotz, (310, 100, -70), start=(300, 100, -60)) == 0     # ... aber nicht zu einem Ziel drin
     import cv2
     bild = np.full((720, 1280, 3), 225, np.uint8)
     for pu, pv in [(400, 100), (900, 620), (640, 360)]:
