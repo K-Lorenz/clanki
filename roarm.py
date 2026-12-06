@@ -70,6 +70,7 @@ LIFT_MM = 40.0
 MOVE_TIMEOUT = 8.0  # s
 SETTLE = 0.2       # s unten zur Ruhe kommen, bevor der Greifer schließt
 GRIP_WAIT = 1.5    # s höchstens fürs Zugreifen; fertig, sobald der Greifer stillsteht
+PARK_JAW_WAIT = 5.0  # s: so lange beim Start auf einen ruhenden Greifer warten
 EMPTY_T = 3.08     # rad: geht der Greifer weiter zu (leer gemessen: 3.135), hält er nichts. Kalibrierknopf
 
 
@@ -367,12 +368,19 @@ class RoArm:
     def park_at_startup(self):
         """Parkfahrt mit sicherer Unterscheidung zwischen Sperrprüfung und Aktorfehler."""
         with self._io_lock:
-            feedback = self.feedback()
-            if feedback is None:
-                raise MotionDenied("Vor der Parkfahrt fehlt die Positionsrückmeldung des Arms.")
-            jaw = feedback.get("t")
-            if type(jaw) not in (int, float):
-                raise MotionDenied("Greiferstellung unbekannt.")
+            # Erst warten, bis der Greifer stillsteht: nach dem Verbinden fährt die Firmware ggf. noch in die
+            # Grundstellung und schließt dabei den Greifer; mittendrin sah er "teilweise geschlossen" aus (06.12.).
+            jaw, end = None, time.monotonic() + PARK_JAW_WAIT
+            while True:
+                feedback = self.feedback()
+                if feedback is None:
+                    raise MotionDenied("Vor der Parkfahrt fehlt die Positionsrückmeldung des Arms.")
+                last, jaw = jaw, feedback.get("t")
+                if type(jaw) not in (int, float):
+                    raise MotionDenied("Greiferstellung unbekannt.")
+                if (last is not None and abs(jaw - last) < 0.01) or time.monotonic() > end:
+                    break
+                time.sleep(0.3)
             if GRIP_OPEN + 0.12 < jaw < EMPTY_T:
                 raise MotionDenied("Die Backen sind beim Start teilweise geschlossen. Eine Last ist möglich.")
             self.t = jaw
