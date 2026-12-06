@@ -820,6 +820,12 @@ class RealRobot:
         if not roh and getattr(self, "greifen", None) is not None:
             dx, dy, dz = self.greifen.hand_versatz()[0]
             x, y, cz = x + dx / 1000, y + dy / 1000, cz + dz / 1000
+        if time.monotonic() - getattr(self, "_hand_log_at", 0) > 1.0:  # Diagnose Übergabe, höchstens 1x/s
+            self._hand_log_at = time.monotonic()
+            quelle = "LiDAR-Hand" if near and near[2] - near[1] >= HAND_LIDAR_AHEAD else ("Kamera" if cam else "Person")
+            log(f"Hand-Schätzung: Richtung {math.degrees(bearing):+.0f}°, Abstand {d:.2f} m ({quelle}), Höhenwinkel "
+                f"{math.degrees(elev) if elev is not None else float('nan'):+.0f}° -> x {x * 1000:.0f} / y {y * 1000:.0f} "
+                f"/ z {cz * 1000:.0f} mm (ungeklemmt)")
         if measured:
             point = (1000 * x, 1000 * y, 1000 * cz)  # ungeklemmte Hand, ohne Übergabe-Versatz
             return point if all(math.isfinite(v) for v in point) else None
@@ -939,6 +945,7 @@ class RealRobot:
                             break
                         if not getattr(self, "_arm_jobs", 0):  # z. B. ausstehendes Loslassen zuerst ausführen
                             try:
+                                log(f"Hand folgen: x {t[0]:.0f} / y {t[1]:.0f} / z {t[2]:.0f} mm")
                                 self.arm_dev.move(*t, spd=roarm.SPEED_HAND, handover_motion=motion)
                                 last = t
                             except roarm.MotionDenied:
