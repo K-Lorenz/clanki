@@ -91,6 +91,23 @@ HAND_WECHSEL = 0.3  # Kalibrierknopf: so viel weniger hängend muss die andere H
 HAND_HAENGT = 0.85  # Kalibrierknopf: Unterarm zeigt so steil nach unten = hängende Hand, die verliert immer
 
 
+def haende(kpts, conf=KPT_CONF):
+    """Sichtbare Hände einer Person: {seite: ((x, y) Hand in Pixeln, haengt)}; haengt = 1 Unterarm senkrecht nach
+    unten ... -1 nach oben (ohne sichtbaren Ellbogen 0,5). Die Hand liegt ein Stück hinter dem Handgelenk."""
+    k = np.asarray(kpts)
+    out = {}
+    for i, (w, e) in enumerate(zip(WRISTS, ELBOWS)):
+        if k[w, 2] < conf:
+            continue
+        if k[e, 2] >= conf:
+            v = k[w, :2] - k[e, :2]
+            out[i] = ((float((k[w, :2] + 0.35 * v)[0]), float((k[w, :2] + 0.35 * v)[1])),
+                      float(v[1] / (np.linalg.norm(v) + 1e-6)))
+        else:
+            out[i] = ((float(k[w, 0]), float(k[w, 1])), 0.5)
+    return out
+
+
 def hand(kpts, conf=KPT_CONF, seite=None):
     """Hingehaltene Hand einer Person: ((x, y) in Pixeln, seite 0/1) oder None.
     Gewählt wird die Hand, deren Unterarm (Ellbogen -> Handgelenk) am wenigsten nach unten hängt: eine hängende

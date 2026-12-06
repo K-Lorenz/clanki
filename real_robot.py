@@ -94,6 +94,7 @@ HAND_ABOVE = 0.05   # m: Werkzeug so weit über der Handfläche halten (fällt b
 HAND_FOLLOW_MM = 50.0   # Kalibrierknopf: Werkzeug so nah an der Hand -> Arm bleibt stehen (Konrad 06.12.)
 HAND_VOLL_MM = 120.0    # Kalibrierknopf: ab so viel Abstand fährt der Arm die ganze Abweichung nach, darunter anteilig
 HAND_AT_MM = 30.0   # so nah dran zählt als "an der Hand": die erste Fahrt geht immer ganz hin
+HAND_NAEHER = 0.05  # Kalibrierknopf: m; so viel näher (LiDAR) muss eine Hand sein, damit sie als die nähere gilt
 HAND_SMOOTH = 0.6   # Anteil der neuen Messung beim Glätten der Handposition (kleiner = ruhiger, träger)
 HAND_STALE = 0.8    # s; ältere Hand-Sichtung zählt nicht
 HAND_LIDAR_WIN = math.radians(12)  # ± um die Richtung der Hand (Kamera) bzw. Person: dort sucht der LiDAR
@@ -627,6 +628,8 @@ class RealRobot:
         self.front_view = (frame, dets, v)
         gefunden = vision.main_hand(dets, self.front_person, getattr(self, "_hand_seite", None))
         hd, self._hand_seite = gefunden if gefunden else (None, getattr(self, "_hand_seite", None))
+        if hd and (naechste := self._naechste_hand(frame.shape[:2])) is not None:
+            hd, self._hand_seite = naechste  # die Hand, die Clanki am nächsten ist, ist die aktive (Konrad 06.12.)
         self._gesture_hand = (hd, frame.shape[:2], stamp) if hd else None
         if hd:
             self._hand = (hd, frame.shape[:2], stamp)
@@ -782,6 +785,28 @@ class RealRobot:
     def pick_ok(self):
         """Hat das Greifen geklappt? Greifer nicht ganz zu (roarm.holding). Ohne echten Arm: ja."""
         return True if not self.arm_dev else self._grip_ok
+
+    def _naechste_hand(self, shape):
+        """Beide Hände der Hauptperson sichtbar und der LiDAR sieht in ihrer Richtung verschieden weit: die nähere
+        ((x, y), seite). Sonst None (dann gilt die Unterarm-Regel aus vision.hand)."""
+        import vision
+        person = self.front_person
+        haende = vision.haende(person["kpts"]) if person is not None and person.get("kpts") is not None else {}
+        if len(haende) < 2:
+            return None
+        h, w = shape
+        hfov, punkte = math.radians(FRONT_HFOV), list(getattr(self.lidar, "points", []))
+        abstand = {}
+        for seite, ((px, _), _) in haende.items():
+            richtung = -(px - w / 2) / (w / 2) * hfov / 2 + math.radians(FRONT_OFFSET)
+            nah = lidar_hand(punkte, richtung, HAND_LIDAR_WIN / 2)
+            if nah is None:
+                return None
+            abstand[seite] = nah[1]
+        a, b = sorted(abstand, key=abstand.get)
+        if abstand[b] - abstand[a] < HAND_NAEHER:
+            return None
+        return haende[a][0], a
 
     def hand_target(self, *, measured=False, roh=False):
         """Hingehaltene Hand -> Übergabepunkt (x, y, z) in mm im Arm-System, oder None.
@@ -2516,6 +2541,16 @@ elif __name__ == "__main__":
     x2, y2, z2 = RealRobot.hand_target(fake)
     x2, y2 = zurueck(x2, y2)
     assert y2 > y and z2 >= z, (x2, y2, z2)
+    # aktive Hand = die nähere laut LiDAR; fast gleich weit -> None (Unterarm-Regel)
+    import numpy as np
+    k = np.zeros((17, 3), np.float32)
+    for i, (px, py) in {5: (560, 300), 6: (720, 300), 7: (540, 400), 8: (740, 400), 9: (500, 450), 10: (780, 450)}.items():
+        k[i] = (px, py, 0.9)
+    richtung = lambda px: -(px - 640) / 640 * math.radians(FRONT_HFOV) / 2 + math.radians(FRONT_OFFSET)
+    nah = SimpleNamespace(front_person={"kpts": k}, lidar=SimpleNamespace(points=[(richtung(795), 0.5), (richtung(486), 0.8)]))
+    assert RealRobot._naechste_hand(nah, (720, 1280))[1] == 1
+    nah.lidar.points = [(richtung(795), 0.82), (richtung(486), 0.8)]
+    assert RealRobot._naechste_hand(nah, (720, 1280)) is None
     fake._hand = ((640, 480), (960, 1280), time.monotonic() - 5)
     fake.person = lambda: None
     assert RealRobot.hand_target(fake) is None  # alte Sichtung, keine Person: nichts
