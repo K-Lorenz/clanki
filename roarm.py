@@ -413,10 +413,11 @@ class RoArm:
     def handover(self, *, handover_motion=None):
         return self.schwenken(*HANDOVER, spd=SPEED_HAND, handover_motion=handover_motion)
 
-    def schwenken(self, x, y, z, spd=SPEED_HAND, *, handover_motion=None, von=None):
+    def schwenken(self, x, y, z, spd=SPEED_HAND, *, handover_motion=None, von=None, immer=False):
         """Wie move, aber bei großer Basisdrehung erst nah an die Achse (SCHWENK_R), dort in 45°-Schritten drehen,
         dann ausfahren (kein Roundhouse-Kick). Die Basis kann nur -180..180°: liegt das Ziel knapp jenseits der Naht
-        (NAHT), bleibt der Arm an ihr stehen statt fast 360° herumzuschwenken. von = Startpunkt (sonst gemeldet)."""
+        (NAHT), bleibt der Arm an ihr stehen statt fast 360° herumzuschwenken. von = Startpunkt (sonst gemeldet).
+        immer = auch bei kleiner Drehung über die Achse (kein direkter Weg quer über den Tisch, an Sperrzonen vorbei)."""
         hier = von or self.position()
         if not hier:
             return self.move(x, y, z, spd=spd, handover_motion=handover_motion)
@@ -425,9 +426,9 @@ class RoArm:
         if abs(a0) > 90 and a0 * a1 < 0 and abs(a1) > 180 - NAHT:  # knapp hinter der Naht: davor stehen bleiben
             r, a1 = math.hypot(x, y), math.copysign(179.0, a0)
             x, y = r * math.cos(math.radians(a1)), r * math.sin(math.radians(a1))
-        if abs(a1 - a0) > SCHWENK_AB:
+        if abs(a1 - a0) > SCHWENK_AB or immer:
             hz = max(z, hier[2], SCHWENK_Z)
-            n = math.ceil(abs(a1 - a0) / SCHWENK_AB)
+            n = max(1, math.ceil(abs(a1 - a0) / SCHWENK_AB))
             for k in range(n + 1):
                 a = math.radians(a0 + (a1 - a0) * k / n)
                 if self.move(SCHWENK_R * math.cos(a), SCHWENK_R * math.sin(a), hz, spd=spd,

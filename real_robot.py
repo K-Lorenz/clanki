@@ -1888,7 +1888,7 @@ def greifen_aktion(robot, brain, action, data):
                     with robot._arm_lock:
                         for i, (_, _, x, y, z) in enumerate(punkte):
                             GREIFEN["msg"] = f"Punkt {i + 1}/{len(punkte)}: Greifer 15 mm über der Marke …"
-                            arm.move(x, y, z + 60, spd=roarm.SPEED_APPROACH)
+                            arm.schwenken(x, y, z + 60, spd=roarm.SPEED_APPROACH, immer=True)  # über die Achse
                             arm.move(x, y, z + 15, spd=roarm.SPEED_DOWN)
                             time.sleep(2.0)
                             arm.move(x, y, z + 60, spd=roarm.SPEED_DOWN)
