@@ -65,6 +65,7 @@ class Robot(Protocol):
     def offer_fistbump(self) -> None: ...  # gezieltes Angebot oder ValueError mit Grund
     def fistbump_ready(self) -> bool: ...  # stationär bereit; bei Handverlust ValueError
     def end_fistbump(self) -> None: ...  # an Ort und Stelle beenden
+    def arm_reset(self) -> None: ...  # Motoren fest, Ruhepose, Zustand aus dem Greiferwinkel neu
     def busy(self) -> bool: ...
 
 
@@ -277,6 +278,12 @@ class FakeRobot:
                 return False
             self._fist_stroke = None
         return True
+
+    def arm_reset(self):
+        self.end_fistbump()
+        if self.arm in ("handover", "blocked"):
+            self.arm = "holding" if self.holding else "home"
+        self._hold(1.5)
 
     def end_fistbump(self):
         self._fist_stroke = None

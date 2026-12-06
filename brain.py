@@ -448,6 +448,13 @@ class Brain(DirectCommands):
         self._offer_deadline = time.monotonic() + FIST_OFFER_SECONDS
         self.operator_status = "Fistbump wird vorbereitet."
 
+    def reset(self):
+        """Auftrag stoppen und den Arm in die Ruhepose fahren (Greifer bleibt, wie er ist)."""
+        self.stop()
+        with self._control_lock:
+            self.q.put(("reset", None))
+        return "Fahre in die Ruhepose."
+
     def stop(self):
         with self._control_lock:
             self._stop_generation += 1
@@ -1105,6 +1112,9 @@ class Brain(DirectCommands):
                 if arg == self._stop_generation:
                     self.show_reaction("picking" if cmd == "grip" else "releasing")
                 self._operator_message(message)
+        elif cmd == "reset":
+            self._to("IDLE")
+            r.arm_reset()
         elif cmd == "take":
             if r.arm != "home" or r.busy() or self.state != "IDLE":
                 return

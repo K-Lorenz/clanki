@@ -1033,6 +1033,30 @@ class RealRobot:
     def cancel_arm_activity(self):
         self._cancel_handover()
 
+    def arm_reset(self):
+        """Reset-Knopf: Motoren fest, Ruhepose, Zustand aus dem gemessenen Greiferwinkel. Der Greifer bleibt, wie er
+        ist (ein Werkzeug darin fällt nicht herunter); leer oder offen gilt der Arm danach als frei."""
+        import roarm
+        self._cancel_handover()
+        if self._fist_pose is not None:
+            self.end_fistbump()
+        if not self.arm_dev:
+            self.arm = "holding" if self.holding else "home"
+            return
+        self.arm, self.arm_error, self.arm_block_reason = "home" if self.holding is None else "holding", None, None
+
+        def job(a):
+            a.torque(True)
+            a.rest()
+            t = (a.feedback() or {}).get("t")
+            empty = t is None or t >= roarm.EMPTY_T or abs(t - roarm.GRIP_OPEN) < 0.15
+            if empty:
+                self.holding, self.manual_grip, self.arm = None, False, "home"
+            else:
+                self.manual_grip, self.arm = self.holding is None, "holding" if self.holding else "home"
+            log(f"Reset: Ruhepose, Greifer {t}, " + ("frei" if empty else "hält etwas"))
+        self._arm_job(job, 1.5)
+
     def stop(self):
         self.drive(0, 0)
         self.cancel_arm_activity()
@@ -1242,7 +1266,8 @@ def html(title, body, here=""):
 <meta name=viewport content="width=device-width,initial-scale=1"><title>{title} · Clanki</title>
 <link rel=stylesheet href="/pico.css"><style>{CSS}</style>
 <nav class=container-fluid><ul><li><strong>Clanki</strong></li><li><span id=status role=status>…</span></li></ul>
-<ul>{nav}<li><button class=stop onclick="fetch('/stop',{{method:'POST'}})">Stopp</button></li></ul></nav>
+<ul>{nav}<li><button class=stop onclick="fetch('/stop',{{method:'POST'}})">Stopp</button></li>
+<li><button class="secondary" style="margin:0" onclick="fetch('/reset',{{method:'POST'}})">Ruhepose</button></li></ul></nav>
 <main class=container-fluid>{body}</main>
 <script>
 const statusLine = document.getElementById("status");  // window.status ist schon belegt
@@ -1881,6 +1906,10 @@ def serve(robot, port, wake=None, stop=None, command=None, abort=None, brain=Non
             raw = self.rfile.read(size)
             if url.path == "/stop":
                 self._stop()
+            elif url.path == "/reset":
+                if arm := getattr(robot, "arm_dev", None):
+                    arm.torque(True)  # auch wenn die Seite Greifen ihn gelöst hatte
+                self._body(brain.reset().encode(), "text/plain; charset=utf-8")
             elif url.path == "/drive":
                 try:
                     q = {k: float(v[0]) for k, v in parse_qs(url.query).items()}

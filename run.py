@@ -23,7 +23,7 @@ from runtime_settings import RuntimeSettings, settings_path
 TICK = 0.05  # s; 20 Hz Regeltakt
 
 
-COMMANDS = ("bring NAME | take NAME | give | putback | come | "
+COMMANDS = ("bring NAME | take NAME | give | putback | reset | come | "
             "follow [person|white_cap|red_hair] | folge mir | "
             "turn left|right [Grad] | move forward|backward [Meter] | light on|off | "
             "grip | open | fistbump | armstatus | release | stop | see | quit")
@@ -52,6 +52,7 @@ def command(brain, line):
         return "Aufruf: move forward|backward [Meter]"
     actions = {
         "come": brain.come,
+        "reset": brain.reset,
         "give": brain.give,
         "putback": brain.put_back,
         "follow": lambda: brain.follow(" ".join(args)) if args else brain.follow(),
