@@ -90,7 +90,8 @@ REACH = (0.15, 0.40)  # m: waagerechte Reichweite des Arms mit Werkzeug
 HAND_Z = (0.00, 0.30)  # m: Höhe über der Arm-Basis, in der übergeben wird
 HAND_WAIT = 3.0     # s auf eine Hand warten, sonst Standard-Übergabepose
 HAND_ABOVE = 0.05   # m: Werkzeug so weit über der Handfläche halten (fällt beim Loslassen hinein)
-HAND_FOLLOW_MM = 150.0  # Hand so weit bewegt -> Arm fährt nach; darunter bleibt er ruhig stehen (Konrad 06.12.)
+HAND_FOLLOW_MM = 50.0   # Kalibrierknopf: Werkzeug so nah an der Hand -> Arm bleibt stehen (Konrad 06.12.)
+HAND_VOLL_MM = 200.0    # Kalibrierknopf: ab so viel Abstand fährt der Arm die ganze Abweichung nach, darunter anteilig
 HAND_AT_MM = 30.0   # so nah dran zählt als "an der Hand": die erste Fahrt geht immer ganz hin
 HAND_SMOOTH = 0.4   # Anteil der neuen Messung beim Glätten der Handposition (kleiner = ruhiger, träger)
 HAND_STALE = 0.8    # s; ältere Hand-Sichtung zählt nicht
@@ -893,7 +894,14 @@ class RealRobot:
             if t:  # glätten: Erkennungs-Zittern soll den Arm nicht jedes Mal ruckeln lassen
                 smooth = t if smooth is None else tuple(HAND_SMOOTH * a + (1 - HAND_SMOOTH) * b for a, b in zip(t, smooth))
                 t = smooth
-            if t and (last is None or math.dist(t, last) > HAND_FOLLOW_MM):
+            if t and last is not None and math.dist(t, last) > HAND_FOLLOW_MM:
+                # je weiter weg, desto stärker korrigieren: anteilig ab HAND_FOLLOW_MM, voll ab HAND_VOLL_MM
+                d = math.dist(t, last)
+                k = min(1.0, (d - HAND_FOLLOW_MM) / (HAND_VOLL_MM - HAND_FOLLOW_MM))
+                t = tuple(b + k * (a - b) for a, b in zip(t, last))
+            elif t and last is not None:
+                t = None
+            if t:
                 with self._arm_lock:
                     try:
                         if (motion.stopped.is_set() or self.arm != "handover" or getattr(self, "vision_mode", "auto") == "off"
@@ -2388,8 +2396,9 @@ elif __name__ == "__main__":
     assert abs(z - min(max(LIDAR_Z + HAND_ABOVE, HAND_Z[0]), HAND_Z[1]) * 1000) < 1, z  # in die Armhöhe geklemmt
     fake.lidar.points = body  # nichts vor dem Körper, keine Hand im Bild -> Standardpose
     assert RealRobot.hand_target(fake) is None
-    # Hand folgen: Bewegungen unter HAND_FOLLOW_MM (hier 80 mm) ignorieren, echte (250 mm) nachfahren, nach Loslassen aufhören
-    moves, targets = [], [(300, 0, 100), (380, 0, 100)] * 3 + [(300, 250, 100)] * 12
+    # Hand folgen: Zittern unter HAND_FOLLOW_MM (hier 30 mm) ignorieren, echte Bewegung (250 mm) anteilig nachfahren,
+    # bis das Werkzeug wieder näher als HAND_FOLLOW_MM an der Hand ist; nach Loslassen aufhören
+    moves, targets = [], [(300, 0, 100), (330, 0, 100)] * 3 + [(300, 250, 100)] * 30
     follow = SimpleNamespace(arm="handover", _arm_lock=threading.Lock(),
                              arm_dev=SimpleNamespace(move=lambda *t, spd, handover_motion: moves.append(t)))
     def next_target():
@@ -2400,7 +2409,8 @@ elif __name__ == "__main__":
     follow.hand_target = next_target
     from roarm import HandoverMotion
     RealRobot._follow_hand(follow, (300, 0, 100), HandoverMotion())
-    assert len(moves) >= 1 and all(m[1] > 150 for m in moves) and abs(moves[-1][1] - 250) < 100, moves
+    assert len(moves) >= 2 and all(m[1] > 0 for m in moves), moves  # kein Nachfahren beim Zittern
+    assert all(b[1] > a[1] for a, b in zip(moves, moves[1:])) and 250 - moves[-1][1] <= HAND_FOLLOW_MM + 5, moves
     # Kalibrierung: 100°-Kamera, 4° verdreht, Person 1 m hoch im Bild bei Abstand 1/0,5 = 2 m -> Faktor 1,0
     samples = [(x, 0.5, math.radians(x * 50 + 4), 2.0) for x in (-0.9, -0.6, -0.2, 0.1, 0.4, 0.7, 0.8, 0.95)]
     hfov, offset, k = fit_front(samples)
