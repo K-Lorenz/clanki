@@ -446,7 +446,33 @@ def grasp(poly, at=None):
     near = (xx - gx) ** 2 + (yy - gy) ** 2 <= r * r
     cov = np.cov(np.stack([xx[near] - gx, yy[near] - gy]))
     vx, vy = np.linalg.eigh(cov)[1][:, -1]
+    gx, gy = _quer_mittig(mask, gx, gy, -vy, vx, 2 * dist.max() + 20, max_breite=2 * dist.max() + 3)
     return (gx + x0, gy + y0), math.atan2(vy, vx) % math.pi
+
+
+def _quer_mittig(mask, gx, gy, nx, ny, reichweite, max_breite):
+    """Greifpunkt quer zur Werkzeugachse (Richtung n, in der die Backen schließen) in die Mitte des Werkzeugs
+    schieben; entlang der Achse bleibt er (Konrad 06.12.: immer in der Breite zentriert). Liegt er knapp
+    daneben (Klick am Rand), zählt das nächstgelegene Stück Werkzeug auf dieser Linie. Ist der Querschnitt breiter
+    als die dickste Stelle (max_breite), läuft die Linie an einer Ecke in einen anderen Teil: dann nicht schieben."""
+    h, w = mask.shape
+    ts = np.arange(-int(reichweite), int(reichweite) + 1)
+    px, py = np.round(gx + ts * nx).astype(int), np.round(gy + ts * ny).astype(int)
+    ok = (px >= 0) & (px < w) & (py >= 0) & (py < h)
+    innen = np.zeros(len(ts), bool)
+    innen[ok] = mask[py[ok], px[ok]] > 0
+    if not innen.any():
+        return gx, gy
+    k = int(np.argmin(np.where(innen, np.abs(ts), np.inf)))  # nächster Werkzeugpunkt auf der Querlinie
+    lo = hi = k
+    while lo > 0 and innen[lo - 1]:
+        lo -= 1
+    while hi < len(ts) - 1 and innen[hi + 1]:
+        hi += 1
+    if ts[hi] - ts[lo] > max_breite:
+        return gx, gy
+    t = (ts[lo] + ts[hi]) / 2
+    return gx + t * nx, gy + t * ny
 
 
 ARM_ZONE_M = 0.10  # so nah an der Arm-Basis ist alles Sockel/Arm (wurde sonst als Ratsche erkannt)
@@ -673,7 +699,12 @@ def selftest():
     assert abs(a - math.pi / 2) < 0.01, a
     # angelernter Greifpunkt am Stiel des L: Punkt bleibt, Winkel folgt dem Stiel (waagerecht), nicht dem Griff
     (gx, gy), a = grasp(L, at=(60, 5))
-    assert (gx, gy) == (60, 5) and min(a, math.pi - a) < 0.1, (gx, gy, a)
+    assert abs(gx - 60) < 1 and abs(gy - 5) < 1 and min(a, math.pi - a) < 0.1, (gx, gy, a)
+    # Klick am Rand des Stiels (y 9 von 0..10): quer zentriert auf y 5, entlang bleibt x 60
+    (gx, gy), _ = grasp(L, at=(60, 9))
+    assert abs(gx - 60) < 1 and abs(gy - 5) < 1, (gx, gy)
+    (gx, gy), _ = grasp(L, at=(60, 13))  # knapp daneben geklickt
+    assert abs(gx - 60) < 1 and abs(gy - 5) < 1, (gx, gy)
     # Ausschnitt-Abbildung (für Greifpunkte): eine markierte Stelle landet im Ausschnitt an der berechneten Stelle
     from table import crop
     frame = np.full((300, 400, 3), 255, np.uint8)
