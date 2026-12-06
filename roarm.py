@@ -74,7 +74,7 @@ SETTLE = 0.2       # s unten zur Ruhe kommen, bevor der Greifer schließt
 GRIP_WAIT = 2.5    # s höchstens fürs Zugreifen/Öffnen; fertig, sobald der Greifer stillsteht
 GENAU_MM = 3.0     # Kalibrierknopf: so nah muss die gemeldete Position am Ziel sein, sonst nachkorrigieren
 KORREKTUR_MAX = 60.0  # mm: größere Abweichung ist ein Messfehler, nicht korrigieren
-VORHALT = 15.0     # mm über der Greifhöhe messen und korrigieren, dann erst ganz runter
+VORHALT = 25.0     # Kalibrierknopf: mm über der Greifhöhe messen und korrigieren, dann erst ganz runter (Konrad 06.12.)
 PARK_JAW_WAIT = 5.0  # s: so lange beim Start auf einen ruhenden Greifer warten
 EMPTY_T = 3.08     # rad: geht der Greifer weiter zu (leer gemessen: 3.135), hält er nichts. Kalibrierknopf
 

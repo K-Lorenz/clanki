@@ -711,26 +711,34 @@ class RealRobot:
         """Zu schräg liegendes Werkzeug mit geschlossenem Greifer am fernen Ende Richtung Armrichtung drehen.
         Danach Ruhepose (Kamera frei); die Ablaufsteuerung erkennt neu und prüft. False: nichts geplant."""
         import greifen
-        import roarm
         lage = self._werkzeuglage(name)
         plan = greifen.stoss_plan(*lage) if lage and self.greifen.fertig else None
         if plan is None or self.arm != "home" or self.busy() or self._arm_lock.locked():
             return False
         start, ende, drehung = plan
+        log(f"Drehe {name} um {drehung:+.0f}°: schiebe von x {start[0]:.0f} / y {start[1]:.0f} nach "
+            f"x {ende[0]:.0f} / y {ende[1]:.0f} mm")
+
+        self._arm_job(lambda a: self._stoss(a, plan), 2.0)
+        return True
+
+    def _stoss(self, a, plan):
+        """Den Stoß aus greifen.stoss_plan fahren: Greifer zu, neben dem Werkzeug absenken, quer schieben, hoch,
+        Greifer auf, Ruhepose (Kamera frei zum Nachprüfen)."""
+        import greifen
+        import roarm
+        start, ende, _ = plan
         s = self.greifen.befehl(*start, greifen.STOSS_HOEHE)
         e = self.greifen.befehl(*ende, greifen.STOSS_HOEHE)
-        log(f"Drehe {name} um {drehung:+.0f}°: schiebe von x {s[0]:.0f} / y {s[1]:.0f} nach x {e[0]:.0f} / y {e[1]:.0f} mm")
-
-        def job(a):
-            a.grip(True)
-            a.move(s[0], s[1], s[2] + 60, spd=roarm.SPEED_APPROACH)
-            a.move(*s, spd=roarm.SPEED_DOWN)
-            a.move(*e, spd=roarm.SPEED_PUSH)
-            a.move(e[0], e[1], e[2] + 60, spd=roarm.SPEED_DOWN)
-            a.grip(False)
-            a.rest()
-        self._arm_job(job, 2.0)
-        return True
+        a.grip(True)
+        a.move(s[0], s[1], s[2] + 60, spd=roarm.SPEED_APPROACH)
+        sx, sy = a.move_genau(s[0], s[1], s[2] + roarm.VORHALT, spd=roarm.SPEED_DOWN)  # wie beim Greifen
+        a.move(sx, sy, s[2], spd=roarm.SPEED_DOWN)
+        dx, dy = sx - s[0], sy - s[1]
+        a.move(e[0] + dx, e[1] + dy, e[2], spd=roarm.SPEED_PUSH)
+        a.move(e[0] + dx, e[1] + dy, e[2] + 60, spd=roarm.SPEED_DOWN)
+        a.grip(False)
+        a.rest()
 
     def pick_ok(self):
         """Hat das Greifen geklappt? Greifer nicht ganz zu (roarm.holding). Ohne echten Arm: ja."""
@@ -1746,19 +1754,16 @@ def greifen_aktion(robot, brain, action, data):
             threading.Thread(target=fahren, daemon=True).start()
             return "Fahre die Punkte an …"
         if action == "test":
+            from brain import PUSH_MIN_GAIN, PUSH_TRIES
             name = data.get("name")
             if not e.fertig:
                 return "Erst einmessen."
-            pos = robot.tools().get(name)
-            if pos is None:
+            if robot.tools().get(name) is None:
                 return f"{name} gerade nicht erkannt."
-            if problem := robot.grasp_problem(name):
-                return f"{name}: " + ("zu schräg zur Armrichtung." if problem == "skew" else "zu breit für den Greifer.")
-            roh = e.roh(pos[0] * 1000, pos[1] * 1000)
-            target = e.ziel(pos[0] * 1000, pos[1] * 1000)
-            test = GREIFEN["test"] = {
-                "werkzeug": name, "greifpunkt": [round(v, 1) for v in roh], "versatz": e.versatz,
-                "ziel": [round(v, 1) for v in target], "arm_unten": None, "gehalten": None}
+            if robot.grasp_problem(name) == "wide":
+                return f"{name}: zu breit für den Greifer."
+            test = GREIFEN["test"] = {"werkzeug": name, "versatz": e.versatz, "greifpunkt": None, "ziel": None,
+                                      "arm_unten": None, "gehalten": None, "drehungen": []}
             GREIFEN["bilder"] = []
             stamp = time.strftime("%Y%m%d-%H%M%S")
             robot.calibrating = True
@@ -1768,7 +1773,7 @@ def greifen_aktion(robot, brain, action, data):
                 p = arm.position()
                 if label.startswith("unten") and p:
                     test["arm_unten"] = [round(v, 1) for v in p]
-                img = _markieren(robot, robot.table_raw_frame().copy(), roh, target, p)
+                img = _markieren(robot, robot.table_raw_frame().copy(), test["greifpunkt"], test["ziel"], p)
                 text = f"{label}: Arm " + (" / ".join(f"{v:.0f}" for v in p) if p else "?") + " mm"
                 cv2.putText(img, text, (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 0), 4)
                 cv2.putText(img, text, (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)
@@ -1778,19 +1783,49 @@ def greifen_aktion(robot, brain, action, data):
                 with open(os.path.join(GRASPLOG, f"{stamp}-{name}-{len(GREIFEN['bilder'])}.jpg"), "wb") as f:
                     f.write(jpeg)
 
-            ablage = target
-            if data.get("umsetzen"):  # Serie: woanders ablegen, damit jeder Versuch an einer neuen Stelle greift
-                import random
-                andere = [(q[0] * 1000, q[1] * 1000) for n, q in robot.tools(max_age=30).items() if n != name]
-                frei = greifen.ablageplatz(e.punkte, andere, random.Random())
-                if frei:
-                    ablage = (*frei, e.tisch_z(*frei) + e.versatz[2])
-            test["ablage"] = [round(v, 1) for v in ablage]
+            def drehen():
+                """Zu schräg: wie im Auftrag drehen (höchstens PUSH_TRIES Stöße, Abbruch ohne Fortschritt)."""
+                for k in range(PUSH_TRIES):
+                    if robot.grasp_problem(name) != "skew":
+                        return True
+                    lage = robot._werkzeuglage(name)
+                    plan = greifen.stoss_plan(*lage) if lage else None
+                    if plan is None:
+                        return False
+                    vorher = robot.skew_deg(name)
+                    robot._stoss(arm, plan)
+                    robot.tools()  # Arm ist in Ruhepose: neu erkennen
+                    nachher = robot.skew_deg(name)
+                    test["drehungen"].append([round(vorher or 0), None if nachher is None else round(nachher)])
+                    bild(f"gedreht ({k + 1}): {vorher:.0f}° → " + ("?" if nachher is None else f"{nachher:.0f}°"))
+                    if nachher is None or vorher - nachher < PUSH_MIN_GAIN:
+                        break
+                return robot.grasp_problem(name) != "skew"
 
             def run():
                 try:
                     with robot._arm_lock:
                         bild("vorher")
+                        if not drehen():
+                            GREIFEN["msg"] = (f"Greiftest {name}: liegt zu schräg, Drehen hat nicht gereicht "
+                                              f"({test['drehungen'] or 'kein Stoß möglich'}).")
+                            arm.rest()
+                            return
+                        pos = robot.tools().get(name)
+                        if pos is None:
+                            GREIFEN["msg"] = f"Greiftest {name}: nach dem Drehen nicht mehr erkannt."
+                            return
+                        roh = e.roh(pos[0] * 1000, pos[1] * 1000)
+                        target = e.ziel(pos[0] * 1000, pos[1] * 1000)
+                        test["greifpunkt"], test["ziel"] = [round(v, 1) for v in roh], [round(v, 1) for v in target]
+                        ablage = target
+                        if data.get("umsetzen"):  # Serie: woanders ablegen, jeder Versuch an einer neuen Stelle
+                            import random
+                            andere = [(q[0] * 1000, q[1] * 1000) for n, q in robot.tools(max_age=30).items() if n != name]
+                            frei = greifen.ablageplatz(e.punkte, andere, random.Random())
+                            if frei:
+                                ablage = (*frei, e.tisch_z(*frei) + e.versatz[2])
+                        test["ablage"] = [round(v, 1) for v in ablage]
                         ok = test["gehalten"] = arm.pick(*target, schritt=bild)
                         test["korrektur"] = getattr(arm, "korrektur", None)
                         time.sleep(1.0)
@@ -1801,11 +1836,12 @@ def greifen_aktion(robot, brain, action, data):
                     d = "–"
                     if test["arm_unten"]:
                         d = f"{math.dist(test['arm_unten'][:2], target[:2]):.0f} mm"
-                    GREIFEN["msg"] = (f"Greiftest {name}: Greifpunkt x {roh[0]:.0f} / y {roh[1]:.0f}, Tisch z {roh[2]:.0f}; "
-                                      f"Versatz quer {e.versatz[0]:+.0f} / entlang {e.versatz[1]:+.0f} / Höhe "
-                                      f"{e.versatz[2]:.0f} → Ziel x {target[0]:.0f} / y {target[1]:.0f} / z {target[2]:.0f} mm; "
-                                      f"Arm unten {d} vom Ziel (nachkorrigiert um {test['korrektur']} mm); "
-                                      + ("gehalten." if ok else "daneben (Greifer ganz zu)."))
+                    gedreht = f"{len(test['drehungen'])}× gedreht {test['drehungen']}; " if test["drehungen"] else ""
+                    GREIFEN["msg"] = (f"Greiftest {name}: {gedreht}Greifpunkt x {roh[0]:.0f} / y {roh[1]:.0f}, Tisch z "
+                                      f"{roh[2]:.0f}; Versatz quer {e.versatz[0]:+.0f} / entlang {e.versatz[1]:+.0f} / "
+                                      f"Höhe {e.versatz[2]:.0f} → Ziel x {target[0]:.0f} / y {target[1]:.0f} / z "
+                                      f"{target[2]:.0f} mm; Arm unten {d} vom Ziel (nachkorrigiert um "
+                                      f"{test['korrektur']} mm); " + ("gehalten." if ok else "daneben (Greifer ganz zu)."))
                     log(GREIFEN["msg"])
                 except Exception as exc:
                     GREIFEN["msg"] = f"Arm-Fehler: {exc}"
@@ -1813,7 +1849,7 @@ def greifen_aktion(robot, brain, action, data):
                 finally:
                     robot.calibrating = False
             threading.Thread(target=run, daemon=True).start()
-            return f"Greife {name} bei x {target[0]:.0f}, y {target[1]:.0f}, z {target[2]:.0f} mm …"
+            return f"Greiftest {name} läuft …"
     raise ValueError("Unbekannte Aktion.")
 
 
