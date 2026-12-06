@@ -7,7 +7,7 @@ Eingemessen wird von Hand (Seite /greifen):
      3 Griffe -> Versatz quer / entlang der Armrichtung und Greifhöhe über dem Tisch (Mittelwert).
 
 Gespeichert unter "greifen" in calib.json:
-  {"punkte": [[u, v, x, y, z], ...], "griffe": [[x, y, quer, entlang, hoehe], ...], "versatz": [quer, entlang, hoehe]}
+  {"punkte": [[u, v, x, y, z], ...], "griffe": [[x, y, quer, entlang, hoehe, winkel], ...], "versatz": [quer, entlang, hoehe]}
   (Pixel, mm). Versatz an einer Stelle = nach Abstand gewichtetes Mittel der nächsten Kalibriergriffe
   (an derselben Stelle genau deren Wert); "versatz" = Mittel aller, nur ohne Griffe in Gebrauch.
 
@@ -32,7 +32,9 @@ HOEHE = 10.0          # Kalibrierknopf: mm Greifhöhe über dem Tisch, bis Griff
 ANZAHL_GRIFFE = 5     # empfohlene Kalibriergriffe, über den Tisch verteilt
 NACHBARN = 3          # so viele nächste Kalibriergriffe gehen in den Versatz an einer Stelle ein
 GLEICHE_STELLE = 5.0  # mm: so nah an einem Kalibriergriff gilt genau dessen Versatz
-ERSETZEN_MM = 20.0    # mm: ein neuer Griff so nah an einem alten ersetzt ihn
+ERSETZEN_MM = 20.0    # mm: ein neuer Griff so nah an einem alten (und ähnlich gedreht) ersetzt ihn
+ERSETZEN_GRAD = 10.0  # Grad: ... und höchstens so viel anders gedreht
+MM_JE_GRAD = 2.0      # Kalibrierknopf: 1° Unterschied in der Schräglage zählt wie so viele mm Abstand
 MAX_ABWEICHUNG = 60.0  # Kalibrierknopf: mm; weiter weg vom gezeigten Greifpunkt = falsches Werkzeug/Fehlbedienung
 
 
@@ -88,7 +90,8 @@ class Einmessung:
         daten = daten or {}
         self.punkte = [list(map(float, p)) for p in daten.get("punkte", [])]
         self.versatz = list(map(float, daten.get("versatz", [0.0, 0.0, HOEHE])))
-        self.griffe = [list(map(float, g)) for g in daten.get("griffe", [])]
+        # alte Griffe ohne Winkel zählen als radial gelegt (0°)
+        self.griffe = [list(map(float, g)) + [0.0] * (6 - len(g)) for g in daten.get("griffe", [])]
         self.H, self.ebene, self.fehler = passen(self.punkte)
 
     @classmethod
@@ -120,35 +123,42 @@ class Einmessung:
         """Greifpunkt auf dem Werkzeug ohne Versatz: (x, y, Tischhöhe) in mm."""
         return x, y, self.tisch_z(x, y)
 
-    def ziel(self, x, y):
-        """Greifpunkt (mm, Arm) -> Greifbefehl (x, y, z) mm mit Versatz quer/entlang zur Armrichtung + Höhe."""
-        return self.befehl(x, y, self.versatz_bei(x, y)[2])
+    def ziel(self, x, y, winkel=None):
+        """Greifpunkt (mm, Arm) -> Greifbefehl (x, y, z) mm mit Versatz quer/entlang zur Armrichtung + Höhe.
+        winkel = Schräglage des Werkzeugs (winkel_grad), None = nur nach Ort."""
+        return self.befehl(x, y, self.versatz_bei(x, y, winkel)[2], winkel)
 
-    def versatz_bei(self, x, y):
-        """[quer, entlang, hoehe] an der Stelle (x, y): gewichtetes Mittel (1/Abstand²) der NACHBARN nächsten
-        Kalibriergriffe; an derselben Stelle genau deren Wert; ohne Griffe der gespeicherte Mittelwert."""
+    def versatz_bei(self, x, y, winkel=None):
+        """[quer, entlang, hoehe] an der Stelle (x, y) bei Schräglage winkel: gewichtetes Mittel (1/Abstand²) der
+        NACHBARN nächsten Kalibriergriffe, Abstand aus Ort und Winkel (MM_JE_GRAD); bei fast gleichem Ort und
+        Winkel genau deren Wert; ohne Griffe der gespeicherte Mittelwert."""
         if not self.griffe:
             return list(self.versatz)
         g = np.array(self.griffe)
         d = np.hypot(g[:, 0] - x, g[:, 1] - y)
+        if winkel is not None:
+            d = np.hypot(d, MM_JE_GRAD * (g[:, 5] - winkel))
         nah = np.argsort(d)[:NACHBARN]
         if d[nah[0]] < GLEICHE_STELLE:
-            return [float(v) for v in g[nah[0], 2:]]
+            return [float(v) for v in g[nah[0], 2:5]]
         w = 1 / d[nah] ** 2
-        return [float(v) for v in (g[nah, 2:] * w[:, None]).sum(0) / w.sum()]
+        return [float(v) for v in (g[nah, 2:5] * w[:, None]).sum(0) / w.sum()]
 
-    def griff_dazu(self, roh, gefuehrt):
-        """Geführten Kalibriergriff speichern (ersetzt einen alten an fast derselben Stelle). -> (quer, entlang, hoehe)."""
+    def griff_dazu(self, roh, gefuehrt, winkel=0.0):
+        """Geführten Kalibriergriff speichern (ersetzt einen alten an fast derselben Stelle und Schräglage).
+        -> (quer, entlang, hoehe)."""
         a = abweichung(roh, gefuehrt)
-        self.griffe = [q for q in self.griffe if math.dist(q[:2], roh[:2]) > ERSETZEN_MM]
-        self.griffe.append([round(float(roh[0]), 1), round(float(roh[1]), 1), *(round(v, 1) for v in a)])
-        self.versatz = [round(float(v), 1) for v in np.array(self.griffe)[:, 2:].mean(0)]
+        self.griffe = [q for q in self.griffe
+                       if math.dist(q[:2], roh[:2]) > ERSETZEN_MM or abs(q[5] - winkel) > ERSETZEN_GRAD]
+        self.griffe.append([round(float(roh[0]), 1), round(float(roh[1]), 1), *(round(v, 1) for v in a),
+                            round(float(winkel), 1)])
+        self.versatz = [round(float(v), 1) for v in np.array(self.griffe)[:, 2:5].mean(0)]
         return a
 
-    def befehl(self, x, y, hoehe):
+    def befehl(self, x, y, hoehe, winkel=None):
         """Greifermitte soll bei (x, y) in hoehe mm über dem Tisch stehen -> Armbefehl (Versatz quer/entlang)."""
         entlang, quer = radial(x, y)
-        dq, de, _ = self.versatz_bei(x, y)
+        dq, de, _ = self.versatz_bei(x, y, winkel)
         gx, gy = np.array([x, y]) + de * entlang + dq * quer
         return float(gx), float(gy), self.tisch_z(x, y) + hoehe
 
@@ -256,6 +266,11 @@ def stoss_plan(greifpunkt, achse, enden):
     return tuple(map(float, start)), tuple(map(float, ende)), math.degrees(drehung)
 
 
+def winkel_grad(x, y, achse):
+    """Schräglage mit Vorzeichen: Werkzeugachse gegen Armrichtung am Greifpunkt, -90..90° (links positiv)."""
+    return math.degrees(math.remainder(achse - math.atan2(y, x), math.pi))
+
+
 def schraeg_deg(x, y, achse):
     """Winkel zwischen Werkzeugachse (rad, Arm-System, ohne Richtung) und Armrichtung am Greifpunkt, 0..90°."""
     return abs(math.degrees(math.remainder(achse - math.atan2(y, x), math.pi)))
@@ -286,12 +301,20 @@ def selftest():
     assert abweichung(*griffe[0]) == (5.0, 10.0, 12.0)
     # ortsabhängig: an der Stelle eines Griffs genau dessen Wert, dazwischen gewichtet
     lokal = Einmessung(e.daten())
-    lokal.griffe = [[200, 0, 0, 0, 10], [300, 0, 10, 20, 10]]
+    lokal.griffe = [[200, 0, 0, 0, 10, 0], [300, 0, 10, 20, 10, 0]]
     assert lokal.versatz_bei(301, 0) == [10, 20, 10] and lokal.versatz_bei(200, 2) == [0, 0, 10]
     mitte = lokal.versatz_bei(250, 0)
     assert abs(mitte[0] - 5) < 1e-9 and abs(mitte[1] - 10) < 1e-9, mitte
-    lokal.griff_dazu((302, 1, -90), (310, 1, -80))  # fast dieselbe Stelle: ersetzt den Griff bei 300
+    lokal.griff_dazu((302, 1, -90), (310, 1, -80))  # fast dieselbe Stelle und Lage: ersetzt den Griff bei 300
     assert len(lokal.griffe) == 2 and lokal.griffe[-1][:2] == [302, 1]
+    # Schräglage: an derselben Stelle zwei Lagen (-20°/+20°) mit verschiedenem Versatz
+    lage = Einmessung({"griffe": [[250, 0, -6, 0, 5, -20], [250, 0, 6, 0, 5, 20], [100, 100, 0, 0, 0]]})
+    assert lage.griffe[2][5] == 0.0  # alter Griff ohne Winkel
+    assert lage.versatz_bei(250, 0, 20)[0] == 6 and lage.versatz_bei(250, 0, -20)[0] == -6
+    assert abs(lage.versatz_bei(250, 0, 0)[0]) < 1e-9  # genau dazwischen
+    lage.griff_dazu((250, 0, -90), (250, 4, -85), winkel=21)  # ersetzt nur den +20°-Griff
+    assert sorted(round(g[5]) for g in lage.griffe) == [-20, 0, 21]
+    assert abs(winkel_grad(200, 0, math.radians(30)) - 30) < 1e-9 and abs(winkel_grad(0, 200, 0.0) - -90) < 1e-9
     # auf der y-Achse (Arm zeigt nach links): entlang = +y, quer (links davon) = -x
     gx, gy, gz = e.ziel(0, 200)
     assert abs(gx - -5) < 1e-6 and abs(gy - 210) < 1e-6 and abs(gz - (-90 + 12)) < 1e-6, (gx, gy, gz)

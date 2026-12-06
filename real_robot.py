@@ -640,7 +640,7 @@ class RealRobot:
         if self.arm_dev and not self.greifen.fertig:
             log("Greifen: Tisch noch nicht eingemessen (Seite Greifen)")
             return False
-        target = self.greifen.ziel(x * 1000, y * 1000) if self.greifen.fertig else None
+        target = self.greifen.ziel(x * 1000, y * 1000, self.werkzeug_winkel(name)) if self.greifen.fertig else None
         self.holding, self.arm, self._grip_ok = name, "holding", False
         motion = self._begin_handover()
         log(f"Arm greift {name} bei ({x:.3f}, {y:.3f}) m" + (
@@ -705,6 +705,12 @@ class RealRobot:
         pts = cv2.perspectiveTransform(np.float32(d["poly"]).reshape(-1, 1, 2), H).reshape(-1, 2) * 1000
         t = (pts - g) @ np.array([math.cos(achse), math.sin(achse)])
         return tuple(g), achse, (float(t.min()), float(t.max()))
+
+    def werkzeug_winkel(self, name):
+        """Schräglage mit Vorzeichen (greifen.winkel_grad) der zuletzt erkannten Lage oder None."""
+        import greifen
+        lage = self._werkzeuglage(name)
+        return None if lage is None else greifen.winkel_grad(*lage[0], lage[1])
 
     def skew_deg(self, name):
         """Winkel zwischen Werkzeugachse am Greifpunkt und Armrichtung (0..90°) oder None."""
@@ -1538,8 +1544,11 @@ def greifen_bild(robot):
         to_px = lambda x, y: tuple(int(v) for v in greifen._abbilden(Hi, [(x, y)])[0])
         if GREIFEN["roh"]:
             cv2.circle(img, to_px(*GREIFEN["roh"][:2]), 8, (255, 0, 255), 3)
-        for i, g in enumerate(e.griffe):  # Kalibriergriffe (blau)
+        for i, g in enumerate(e.griffe):  # Kalibriergriffe (blau, Strich = Werkzeuglage)
             cv2.circle(img, to_px(*g[:2]), 6, (255, 120, 0), -1)
+            a = math.atan2(g[1], g[0]) + math.radians(g[5])
+            cv2.line(img, to_px(g[0] - 25 * math.cos(a), g[1] - 25 * math.sin(a)),
+                     to_px(g[0] + 25 * math.cos(a), g[1] + 25 * math.sin(a)), (255, 120, 0), 2)
             cv2.putText(img, f"G{i + 1}", to_px(g[0] + 8, g[1]), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 120, 0), 2)
         if robot.arm_dev is not None and robot.arm_dev.loose and (p := robot.arm_dev.position()):
             cv2.drawMarker(img, to_px(*p[:2]), (255, 255, 0), cv2.MARKER_TILTED_CROSS, 26, 3)
@@ -1712,7 +1721,7 @@ def greifen_aktion(robot, brain, action, data):
             pos = robot.tools().get(name)
             if pos is None:
                 return f"{name} gerade nicht erkannt."
-            GREIFEN.update(werkzeug=name, roh=e.roh(pos[0] * 1000, pos[1] * 1000))
+            GREIFEN.update(werkzeug=name, roh=e.roh(pos[0] * 1000, pos[1] * 1000), winkel=robot.werkzeug_winkel(name))
             return (f"Lila Kreis = Clankis Greifpunkt an {name}. Arm festhalten, „Arm locker“, Greifer so hinführen, "
                     f"wie er greifen soll, dann „Greifen“.")
         if action == "greifen":
@@ -1734,7 +1743,7 @@ def greifen_aktion(robot, brain, action, data):
                         return (f"Nicht übernommen: Greifer steht {entlang:+.0f} mm entlang, {quer:+.0f} mm quer, "
                                 f"{hoehe:.0f} mm über dem Tisch – zu weit vom lila Kreis. Richtiges Werkzeug? "
                                 f"Arm ist fest; neu „zeigen“ (Arm aus dem Bild) und nochmal führen.")
-                    e.griff_dazu(GREIFEN["roh"], p)
+                    e.griff_dazu(GREIFEN["roh"], p, GREIFEN.get("winkel") or 0.0)
                     _speichern(robot, e)
                     # sichtbar zupacken und probehalber anheben, dann wieder ablegen
                     arm.grip(True)
@@ -1748,7 +1757,8 @@ def greifen_aktion(robot, brain, action, data):
                 robot.calibrating = False
             GREIFEN["roh"] = None
             n = len(robot.greifen.griffe)
-            return (f"Kalibriergriff {n} gespeichert ({entlang:+.0f} mm entlang, {quer:+.0f} mm quer, {hoehe:.0f} mm "
+            return (f"Kalibriergriff {n} gespeichert (Werkzeug {e.griffe[-1][5]:+.0f}° gedreht; "
+                    f"{entlang:+.0f} mm entlang, {quer:+.0f} mm quer, {hoehe:.0f} mm "
                     f"über dem Tisch, beim Anheben {'gehalten' if held else 'NICHT gehalten'}). "
                     + (f"Empfohlen {greifen.ANZAHL_GRIFFE}, über den Tisch verteilt: Werkzeug woanders hinlegen, "
                        f"„zeigen“, Arm locker, führen, Greifen." if n < greifen.ANZAHL_GRIFFE else
@@ -1843,10 +1853,12 @@ def greifen_aktion(robot, brain, action, data):
                                 arm.rest()
                                 return
                             roh = e.roh(pos[0] * 1000, pos[1] * 1000)
-                            target = e.ziel(pos[0] * 1000, pos[1] * 1000)
+                            winkel = robot.werkzeug_winkel(name)
+                            target = e.ziel(pos[0] * 1000, pos[1] * 1000, winkel)
                             test["greifpunkt"] = [round(v, 1) for v in roh]
                             test["ziel"] = [round(v, 1) for v in target]
-                            test["versatz"] = [round(v, 1) for v in e.versatz_bei(*roh[:2])]
+                            test["versatz"] = [round(v, 1) for v in e.versatz_bei(*roh[:2], winkel)]
+                            test["winkel"] = None if winkel is None else round(winkel, 1)
                             test["versuche"] = versuch + 1
                             ok = test["gehalten"] = arm.pick(*target, schritt=bild)
                             test["korrektur"] = getattr(arm, "korrektur", None)
@@ -1933,10 +1945,12 @@ Maserung und der Schatten des ruhenden Arms zählen nicht mehr. Nach Licht- oder
 werden soll (z. B. Ratsche: am Griff). Jeder Klick kommt dazu: das Werkzeug auch mal gewendet/andersherum hinlegen,
 „zeigen“, wieder klicken. Gilt ab sofort für Greiftest und Aufträge.</p>
 <div class=actions><button class="secondary outline" data-a=greifpunkte_weg>Greifpunkte dieses Werkzeugs löschen</button></div></details>
-<details open><summary><strong>2 · Kalibriergriffe (5, über den Tisch verteilt)</strong></summary>
+<details open><summary><strong>2 · Kalibriergriffe (über den Tisch verteilt, je Platz 2 Lagen)</strong></summary>
 <p class=hint>Werkzeug hinlegen, „zeigen“: lila Kreis = Clankis Greifpunkt. Arm festhalten, „Arm locker“, Greifer so
 hinführen, wie er das Werkzeug dort greifen soll, „Greifen“. Jeder Griff zählt sofort (blaue Punkte G1…); der
-Versatz an einer Stelle kommt von den nächstgelegenen Griffen. Ein neuer Griff an fast derselben Stelle ersetzt den alten.</p>
+Versatz an einer Stelle kommt von den nächstgelegenen Griffen – nach Ort und Schräglage. Je Platz zwei Lagen:
+Werkzeug etwa 20° nach links und 20° nach rechts gedreht (nicht mehr als ~40°, sonst schiebt Clanki es vorher).
+Ein neuer Griff an fast derselben Stelle und Lage ersetzt den alten.</p>
 <div class=actions><select id=werkzeug>{tools}</select><button class=secondary data-a=zeigen>zeigen</button>
 <button data-a=locker>Arm locker</button><button data-a=greifen>Greifen</button></div>
 <div class=actions><button class="secondary outline" data-a=griffe_weg>Griffe und Versatz verwerfen</button></div></details>

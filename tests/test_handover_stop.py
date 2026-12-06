@@ -87,7 +87,8 @@ class HandoverStopTests(unittest.TestCase):
     def test_pick_does_not_append_direct_handover_when_stopped_after_grasp(self):
         r = self.robot
         r.arm, r.holding = "home", None
-        r.greifen = SimpleNamespace(fertig=True, ziel=lambda x, y: (x, y, 10.0))
+        r.greifen = SimpleNamespace(fertig=True, ziel=lambda x, y, winkel=None: (x, y, 10.0))
+        r.table_dets = []
         self.assertTrue(r.arm_pick("pliers", .25, 0))
         def pick(*args, **kwargs):
             self.brain.stop()
