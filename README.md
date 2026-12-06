@@ -173,7 +173,7 @@ Bei stillstehendem Arm lassen sich Einstellungen auch mit geschlossenem Greifer,
 
 ### Sperrvolumen und Greifer
 
-Unter **Einmessen & Feinjustierung → Sperrzonen** eine Zone benennen und die äußersten Punkte im Arm-Koordinatensystem in mm erfassen. Zwei diagonal gegenüberliegende Ecken reichen aus. Aus den kleinsten und größten X-, Y- und Z-Werten aller Punkte entsteht ein achsenparalleler Quader. Draufsicht und Seitenansicht zeigen seine Ausdehnung.
+Unter **Einmessen & Feinjustierung → Sperrzonen** eine Zone benennen und die äußersten Punkte im Arm-Koordinatensystem in mm erfassen. Zwei diagonal gegenüberliegende Ecken reichen aus. Aus den kleinsten und größten X-, Y- und Z-Werten aller Punkte entsteht ein achsenparalleler Quader. Die Draufsicht zeigt seinen Grundriss, die 3D-Ansicht das Sperrvolumen.
 
 - **Armposition hinzufügen** übernimmt die gemessene Position. Zum Führen den Arm festhalten und die Motoren lösen. Bei aktiven Zonen zum Wiederfestsetzen in die angezeigte Freigabeposition zurückführen.
 - **Punkt langsam anfahren** fährt einen eingegebenen Punkt ausdrücklich über die gespeicherten Grenzen an. **Punkt neu messen** übernimmt anschließend die tatsächliche Position. **Sperrzonen und Greifer speichern** aktiviert den Entwurf dauerhaft in `calib.json`. Kameramarken und Kamerahöhe werden dafür nicht benötigt.

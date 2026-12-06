@@ -1,6 +1,7 @@
 import json
 import tempfile
 import threading
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -8,7 +9,8 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from arm_workspace import MotionDenied, Workspace, _joint_bounds
-from real_robot import RealRobot
+from brain import Brain
+from real_robot import FollowFrame, PERSON_STALE, RealRobot
 from roarm import CARTESIAN_PARK, FakeSerial, GRIP_HALF, REST, RoArm
 from robot import FakeRobot
 from vision import PersonTrack
@@ -84,6 +86,44 @@ class HandoverPauseTests(unittest.TestCase):
                 self.assertEqual(self.device.s.sent, [])
                 self.assertFalse(self.robot.handover_opened())
                 self.assertEqual(self.robot.holding, "pliers")
+
+    def test_offset_at_final_workspace_check_revokes_open_with_live_brain(self):
+        r = self.robot
+        del r._recipient_ready
+        r.vision_brain = Brain(r)
+        r.scan = lambda: [(0.0, 1.0)]
+        zone = {"name": "Halter", "points_mm": [[200, 200, 100], [240, 240, 150]]}
+        self.device.set_workspace(Workspace.from_record({"arm_workspace": {"zones": [zone]}}))
+        frame = FollowFrame(r._follow_mode, time.monotonic(), (0.0, .6), False, .1)
+        r._follow_frame = frame
+        withdrawal = self.pending_release()
+
+        def move_out_of_center():
+            r._follow_frame = frame._replace(stamp=time.monotonic(), image_offset=.3)
+
+        with patch.object(self.device, "_start_pose", side_effect=move_out_of_center):
+            withdrawal(self.device)
+
+        self.assertEqual(self.device.s.sent, [])
+        self.assertFalse(r.handover_opened())
+        self.assertEqual((r.holding, r.arm), ("pliers", "handover"))
+
+    def test_recent_centered_frame_can_be_read_while_brain_lock_is_busy(self):
+        r = self.robot
+        del r._recipient_ready
+        r.vision_brain = Brain(r)
+        r.vision_brain.set_follow_settings(center_tolerance=10)
+        r.scan = lambda: [(0.0, 1.0)]
+        frame = FollowFrame(r._follow_mode, time.monotonic(), (0.0, .6), False, .09)
+        r._follow_frame = frame
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with r.vision_brain._control_lock:
+                self.assertTrue(pool.submit(r._recipient_ready, r._follow_mode).result(timeout=1))
+        for update in ({"ambiguous": True}, {"image_offset": None}, {"image_offset": .15},
+                       {"stamp": time.monotonic() - PERSON_STALE - .1}):
+            with self.subTest(update=update):
+                r._follow_frame = frame._replace(**update)
+                self.assertFalse(r._recipient_ready(r._follow_mode))
 
     def test_interrupted_reoffer_does_not_report_the_previous_offer_as_ready(self):
         r = self.robot

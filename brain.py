@@ -137,6 +137,7 @@ class Brain(DirectCommands):
             self.robot.detection_fps = self._follow_settings["detection_fps"]
         self._target_revision = self._active_revision = 0
         self._restarting = self._dispatch_active = False
+        self._delivery_pausing = False
         self._searched_for_person = False
         self._stop_pending = None
         self.grip_pending = False
@@ -301,6 +302,11 @@ class Brain(DirectCommands):
         with self._control_lock:
             return self._follow_settings.copy()
 
+    @property
+    def recipient_center_limit(self):
+        # Einzelnen Zahlenwert lesen: Beim Öffnen darf keine Sperre auf den Regeltakt warten.
+        return self._follow_settings["center_tolerance"] / 100
+
     def set_follow_settings(self, **updates):
         updates = follow_values(updates)
         with self._settings_lock:
@@ -456,10 +462,12 @@ class Brain(DirectCommands):
     def drive_manually(self, v, w):
         """Manuelle Fahrt übernimmt die Basis, bevor der alte Auftrag erneut senden kann."""
         with self._control_lock:
-            if self._restarting or self._stop_pending == "stop":
+            if self._restarting or self._stop_pending == "stop" or self._delivery_pausing:
                 return False
             r = self.robot
-            if (self.state in ("PICK", "HANDOVER", "RELEASE") or self.grip_pending
+            if r.arm == "unparked":
+                return False
+            if (self.state in ("PICK", "HANDOVER", "WAIT_RECIPIENT", "RELEASE") or self.grip_pending
                     or r.arm in ("handover", "blocked", "fistbump")
                     or (r.holding is not None and r.busy())):
                 if (self._follow_settings.get("drive_while_gripping")
@@ -733,22 +741,29 @@ class Brain(DirectCommands):
 
     def _pause_delivery(self):
         r = self.robot
-        self._drive(0, 0)
-        r.pause_handover()
-        if self.state == "PICK":
-            r.cancel_nudge()
-        if self.state == "RELEASE" and r.handover_opened():
-            return  # Der Greifer hat bereits geöffnet, der leere Arm fährt in Ruhepose.
-        if r.follow_ambiguous():
-            self._to("IDLE")
-            self._say("lost")
-            return
-        if self.state == "PICK" and r.arm == "home" and not r.busy() and r.holding is None:
-            self._to("DRIVE")  # Derselbe Empfänger; keine neue Zielauswahl.
-            return
-        self._resume_pick = self.state == "PICK"
-        self.release_to_recipient = self.release_wanted = False
-        self._to("WAIT_RECIPIENT")
+        # Während des Widerrufs darf kein Steuerkreuz-Impuls den Stopp überschreiben.
+        with self._control_lock:
+            self._delivery_pausing = True
+        try:
+            self._drive(0, 0)
+            r.pause_handover()
+            if self.state == "PICK":
+                r.cancel_nudge()
+            if self.state == "RELEASE" and r.handover_opened():
+                return  # Der Greifer hat bereits geöffnet, der leere Arm fährt in Ruhepose.
+            if r.follow_ambiguous():
+                self._to("IDLE")
+                self._say("lost")
+                return
+            if self.state == "PICK" and r.arm == "home" and not r.busy() and r.holding is None:
+                self._to("DRIVE")  # Derselbe Empfänger; keine neue Zielauswahl.
+                return
+            self._resume_pick = self.state == "PICK"
+            self.release_to_recipient = self.release_wanted = False
+            self._to("WAIT_RECIPIENT")
+        finally:
+            with self._control_lock:
+                self._delivery_pausing = False
 
     def _wait_for_recipient(self):
         r = self.robot
@@ -788,7 +803,7 @@ class Brain(DirectCommands):
         recipient = self.robot.follow_person()
         offset = self.robot.follow_image_offset()
         return (recipient is not None and 0 < recipient[1] <= ARRIVE_AT and offset is not None
-                and abs(offset) <= self._follow_settings["center_tolerance"] / 100 and valid_scan(self.robot.scan()))
+                and abs(offset) <= self.recipient_center_limit and valid_scan(self.robot.scan()))
 
     def _start_navigation(self, goal):
         self._clear_reaction("happy")

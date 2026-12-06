@@ -2,12 +2,12 @@ import json
 import unittest
 from hashlib import sha256
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pygame
 
 from brain import Brain, FACE_SLEEP_AFTER
-from face_display import FacePlayer, face_window_needs_redraw, hide_face_cursor
+from face_display import FacePlayer, face_window_needs_redraw, hide_face_cursor, open_face_screen
 from robot import FakeRobot
 
 
@@ -261,6 +261,37 @@ class FaceCursorTests(unittest.TestCase):
         with patch("pygame.mouse.set_cursor", side_effect=pygame.error), patch("pygame.mouse.set_visible") as visible:
             hide_face_cursor()
         visible.assert_called_once_with(False)
+
+    def test_native_wayland_hides_its_cursor_surface(self):
+        with (patch("pygame.display.get_init", return_value=True),
+              patch("pygame.display.get_driver", return_value="wayland"),
+              patch("pygame.mouse.set_cursor"), patch("pygame.mouse.set_visible") as visible):
+            hide_face_cursor()
+        visible.assert_called_once_with(False)
+
+    def test_fullscreen_prefers_wayland_and_falls_back_if_it_cannot_open(self):
+        import os
+
+        calls = []
+        screen = object()
+
+        def create(player, fullscreen):
+            calls.append(os.environ.get("SDL_VIDEODRIVER"))
+            if fullscreen and calls[-1] == "wayland":
+                raise pygame.error("Fullscreen unavailable")
+            return screen
+
+        with (patch.dict(os.environ, {"WAYLAND_DISPLAY": "wayland-0"}, clear=True),
+              patch("face_display.sys.platform", "linux"),
+              patch("pygame.display.get_init", return_value=False),
+              patch("pygame.display.quit") as quit_display,
+              patch("pygame.display.set_caption"), patch("face_display.hide_face_cursor") as hide,
+              patch("face_display._create_face_window", side_effect=create)):
+            self.assertIs(open_face_screen(Mock(), full=True), screen)
+            self.assertNotIn("SDL_VIDEODRIVER", os.environ)
+        self.assertEqual(calls, ["wayland", None])
+        quit_display.assert_called_once_with()
+        hide.assert_called_once_with()
 
     def test_fullscreen_restores_cursor_on_reentry_and_restore(self):
         with patch("face_display.hide_face_cursor") as hide:

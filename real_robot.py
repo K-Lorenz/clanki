@@ -177,6 +177,8 @@ class RealRobot:
         load_front_calib()
         self.grasp_settings = cal.grasp_settings(cal.read_record(vision.CALIB)[0])
         self.arm_error = None
+        self.arm_block_reason = None
+        self.arm_park_notice = None
         self.lidar = lidar or Lidar()
         self.arm_dev = self.base = None
         if not lidar:
@@ -248,8 +250,19 @@ class RealRobot:
                     if (not getattr(getattr(self, "vision_brain", None), "_restarting", False)
                             and self.arm == "home" and not self.busy() and not self.manual_grip
                             and not self._arm_lock.locked()):
-                        self._arm_job(lambda a: a.rest(), 0)
+                        self._arm_job(self._initial_park, 0)
             threading.Timer(0.5, initial_rest).start()
+
+    def _initial_park(self, arm):
+        from roarm import MotionDenied, StartupParkDenied
+        try:
+            arm.park_at_startup()
+        except StartupParkDenied as exc:
+            self.arm_park_notice = f"Beim Start nicht geparkt. {exc}"
+            self.arm = "unparked"
+            log(self.arm_park_notice)
+        except (MotionDenied, OSError) as exc:
+            raise RuntimeError(f"Parken beim Start abgebrochen. {exc}") from exc
 
     # --- Wahrnehmung (echt) ---
     def _front_needed(self):
@@ -930,9 +943,18 @@ class RealRobot:
 
     def _recipient_ready(self, selection):
         from brain import ARRIVE_AT
-        target = self.follow_person()
-        return (selection is self._follow_mode and target is not None and 0 < target[1] <= ARRIVE_AT
-                and valid_scan(self.scan()))
+        if selection is not self._follow_mode or not valid_scan(self.scan()):
+            return False
+        limit = getattr(getattr(self, "vision_brain", None), "recipient_center_limit", None)
+        if type(limit) is float:
+            frame = self._current_follow_frame()
+            if (frame is None or frame.selection is not selection or frame.ambiguous
+                    or frame.image_offset is None or not abs(frame.image_offset) <= limit):
+                return False
+            target = frame.target
+        else:
+            target = self.follow_person()
+        return selection is self._follow_mode and target is not None and 0 < target[1] <= ARRIVE_AT
 
     def _begin_handover(self, *, release_to=None):
         from roarm import HandoverMotion
@@ -1104,18 +1126,21 @@ class RealRobot:
                 self._arm_failed(exc)
                 raise
             t = fb.get("t")
+            problem = None
             if not isinstance(t, (int, float)) or not math.isfinite(t):
+                problem = "Backenwinkel nach dem Greiferbefehl nicht bestätigt. Rückmeldung fehlt."
+            elif closed and not roarm.GRIP_OPEN + 0.03 < t <= roarm.GRIP_CLOSED + 0.12:
+                problem = "Die Backen haben den Schließweg nicht bestätigt."
+            elif not closed and abs(t - roarm.GRIP_OPEN) > 0.12:
+                problem = "Der Arm hat die offene Backenposition nicht bestätigt."
+            if problem:
+                self.arm_block_reason = problem
                 self.arm = "blocked"
-                raise ValueError("Greiferstellung nicht bestätigt. Position prüfen und Loslassen wählen.")
-            if closed and not roarm.GRIP_OPEN + 0.03 < t <= roarm.GRIP_CLOSED + 0.12:
-                self.arm = "blocked"
-                raise ValueError("Schließweg nicht bestätigt. Backen prüfen und Loslassen wählen.")
-            if not closed and abs(t - roarm.GRIP_OPEN) > 0.12:
-                self.arm = "blocked"
-                raise ValueError("Öffnen nicht bestätigt. Greiferposition prüfen.")
+                raise ValueError(arm_recovery_status(self))
             self.manual_grip = closed
             if not closed and self.arm == "blocked":
-                self.arm, self.arm_error = "home", None
+                self.arm = "unparked" if getattr(self, "arm_park_notice", None) else "home"
+                self.arm_error = self.arm_block_reason = None
             if closed and t < roarm.EMPTY_T:
                 return "Backen an Ort und Stelle geschlossen. Gegenstand oder Anschlag möglich."
             return "Greifer an Ort und Stelle geschlossen." if closed else "Greifer an Ort und Stelle geöffnet."
@@ -1125,6 +1150,8 @@ class RealRobot:
     def offer_fistbump(self):
         """Stationäres Angebot. Die Firmware garantiert keinen abbrechbaren, kraftbegrenzten Annäherungshub."""
         from brain import VISION_OFF_MESSAGE
+        if self.arm == "unparked":
+            raise ValueError(arm_recovery_status(self))
         if getattr(self, "vision_mode", "auto") == "off":
             raise ValueError(VISION_OFF_MESSAGE)
         import roarm
@@ -1204,10 +1231,11 @@ class RealRobot:
     def _arm_failed(self, error):
         # Eine mehrteilige Bewegung kann vor oder nach dem Schließen abgebrochen sein.
         # Erst ein ausdrücklich ausgelöstes Öffnen stellt wieder einen bekannten Greifzustand her.
+        self.arm_block_reason = str(error)
         self.holding, self.arm, self._grip_ok = None, "blocked", False
         self.manual_grip = True  # mögliche Last bleibt bis zum bestätigten Öffnen reserviert
         self.dropped = False
-        self.arm_error = str(error)
+        self.arm_error = self.arm_block_reason
         log(f"Armauftrag abgebrochen: {error}")
 
     def busy(self):
@@ -1605,6 +1633,16 @@ IDLE_STATUS = {
 }
 
 
+def arm_recovery_status(robot):
+    if robot.arm == "unparked":
+        detail = getattr(robot, "arm_park_notice", None) or "Der Arm steht außerhalb der Parkposition."
+        return f"{detail} Arbeitsraum vor Ort prüfen. Erneut parken erst beim nächsten Start."
+    if robot.arm == "blocked":
+        detail = getattr(robot, "arm_block_reason", None) or "Der letzte Armauftrag konnte nicht bestätigt werden."
+        return f"{detail} Arm und Greifer vor Ort prüfen. Eine mögliche Last abstützen, dann „Loslassen“ wählen."
+    return ""
+
+
 def operator_controls(robot, brain, commands_available):
     """Zeigt die nächste explizite Backen- und Motoraktion, ohne einen Aktor abzufragen."""
     state, arm = brain.state, robot.arm
@@ -1634,7 +1672,7 @@ def operator_controls(robot, brain, commands_available):
     return {"grip_action": "release" if release else "grip", "grip_label": "Loslassen" if release else "Greifen",
             "grip_available": not grip_reason, "grip_reason": grip_reason, "motors_loose": loose,
             "torque_available": not torque_reason, "torque_reason": torque_reason,
-            "reason": grip_reason or torque_reason, "status": brain.operator_status}
+            "reason": grip_reason or torque_reason, "status": arm_recovery_status(robot) or brain.operator_status}
 
 
 def status_text(robot, brain):
@@ -1653,6 +1691,10 @@ def status_text(robot, brain):
         return "Arm in Übergabe"
     if robot.busy():
         return "Bewegungsablauf läuft"
+    if robot.arm == "unparked":
+        return "Arm nicht geparkt"
+    if robot.arm == "blocked":
+        return "Arm gesperrt"
     if brain is not None:
         return IDLE_STATUS.get(brain.face, "Bereit")
     return "Diagnose aktiv"
@@ -2077,7 +2119,8 @@ def apply_calibration(robot, record):
 def calibration_status(robot):
     import calibration_web as cal
     with cal.LOCK:
-        return {"message": ARMCAL["msg"], "loose": ARMCAL["loose"], "auto": bool(ARMCAL.get("auto")),
+        message = " ".join(filter(None, (ARMCAL["msg"], arm_recovery_status(robot))))
+        return {"message": message, "loose": ARMCAL["loose"], "auto": bool(ARMCAL.get("auto")),
                 "grip_running": ARMTEST["running"], "grip_message": ARMTEST["msg"],
                 "teach_running": bool(ARMCAL.get("teach_running")),
                 "arm_available": robot.arm_dev is not None,
@@ -2114,19 +2157,21 @@ def calibration_blocks(robot):
             elif state != "IDLE":
                 physical = f"Der Auftrag {state} läuft. Zuerst den Auftrag stoppen."
             elif robot.arm == "blocked":
-                physical = "Greiferstellung unbestätigt. Greifer und mögliche Last vor Ort prüfen."
+                physical = arm_recovery_status(robot)
             elif robot.holding is not None:
                 physical = f"Der Greifer hält {robot.holding}. Vor Armbewegungen die Übergabe abschließen."
             elif getattr(robot, "manual_grip", False):
                 physical = "Manueller Griff geschlossen. Vor Armbewegungen die Last sichern und den Greifer öffnen."
-            elif robot.arm != "home":
+            elif robot.arm not in ("home", "unparked"):
                 physical = "Der Arm ist noch im Übergabe- oder Greifablauf."
         loose = "Motoren sind zur Handführung gelöst." if ARMCAL["loose"] else None
+        park = arm_recovery_status(robot) if robot.arm == "unparked" else None
         vision_off = "Die Bilderkennung ist ausgeschaltet." if getattr(robot, "vision_mode", None) == "off" else None
         measuring = "Der Werkzeugauftrag verwendet noch die Einmessung." if state in ("ALIGN", "PICK", "WAIT_RECIPIENT") else None
         return {"save": moving or measuring, "position": moving or missing, "tools": vision_off,
                 "loose": physical or loose, "reset": physical or (None if loose else "Keine Handführung aktiv."),
-                "move_point": physical or loose, "auto": physical or loose, "grip": physical or loose or vision_off}
+                "move_point": physical or loose, "auto": physical or loose or park,
+                "grip": physical or loose or park or vision_off}
 
 
 @contextmanager
@@ -3010,7 +3055,7 @@ def serve(robot, port, wake=None, stop=None, command=None, abort=None, brain=Non
                             elif (brain.state != "IDLE" or brain._dispatch_active or not brain.q.empty()
                                   or brain.grip_pending or robot.busy() or robot.v or robot.w
                                   or (base is not None and base.moving)
-                                  or robot.arm != "home" or robot.holding is not None
+                                  or robot.arm not in ("home", "unparked") or robot.holding is not None
                                   or getattr(robot, "manual_grip", False)
                                   or (getattr(robot, "_arm_lock", None) is not None and robot._arm_lock.locked())):
                                 reason = "Für den Neustart den Auftrag beenden, die Basis stoppen und den Greifer leeren."

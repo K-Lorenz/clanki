@@ -239,6 +239,11 @@ class CalibrationWebTests(unittest.TestCase):
             html = page.read()
             self.assertIn(b"cal-camera", html)
             self.assertIn(b'src="/setup3d.js"', html)
+            self.assertIn(b'id="cal-map"', html)
+            self.assertIn(b'id="cal-setup-3d"', html)
+            self.assertIn(b'id="zone-save"', html)
+            self.assertNotIn(b'id="zone-elevation"', html)
+            self.assertNotIn(b"Seitenansicht", html)
             self.assertIn(b'id="cal-arm-base-position"', html)
             self.assertIn(b'Armbasis<small id="cal-arm-base-coordinates">', html)
         with self.request("/setup3d.js") as script:

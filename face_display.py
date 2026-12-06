@@ -3,7 +3,9 @@ import argparse
 from collections import OrderedDict
 import json
 import math
+import os
 from pathlib import Path
+import sys
 import time
 
 import pygame
@@ -149,7 +151,9 @@ def hide_face_cursor():
     except pygame.error:  # z. B. SDL ohne eigenen Farbcursor
         pygame.mouse.set_visible(False)
     else:
-        pygame.mouse.set_visible(True)  # SDL soll die transparente Fläche an den Desktop übergeben.
+        native_wayland = pygame.display.get_init() and pygame.display.get_driver() == "wayland"
+        # Wayland kann den Cursor direkt am Compositor ausblenden. X11 erhält die transparente Fläche.
+        pygame.mouse.set_visible(not native_wayland)
 
 
 def face_window_needs_redraw(event_type, *, fullscreen):
@@ -160,17 +164,33 @@ def face_window_needs_redraw(event_type, *, fullscreen):
     return event_type in (pygame.WINDOWEXPOSED, pygame.WINDOWSIZECHANGED)
 
 
-def open_face_screen(player, full=False):
+def _create_face_window(player, fullscreen):
     pygame.display.init()
-    if full:
+    if fullscreen:
         # SDL skaliert das kleine Bild auf den Monitor und behält das Format bei.
         try:
-            screen = pygame.display.set_mode(player.size, pygame.SCALED | pygame.FULLSCREEN)
+            return pygame.display.set_mode(player.size, pygame.SCALED | pygame.FULLSCREEN)
         except pygame.error:
-            screen = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
+            return pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
+    return pygame.display.set_mode(tuple(2 * side for side in player.size))
+
+
+def open_face_screen(player, full=False):
+    screen = None
+    if (full and sys.platform.startswith("linux") and os.environ.get("WAYLAND_DISPLAY")
+            and "SDL_VIDEODRIVER" not in os.environ and not pygame.display.get_init()):
+        # Das Gesicht gehört direkt zum Wayland-Desktop und muss seinen Cursor nicht über Xwayland setzen.
+        os.environ["SDL_VIDEODRIVER"] = "wayland"
+        try:
+            screen = _create_face_window(player, full)
+        except pygame.error:
+            pygame.display.quit()
+        finally:
+            os.environ.pop("SDL_VIDEODRIVER", None)
+    if screen is None:
+        screen = _create_face_window(player, full)
+    if full:
         hide_face_cursor()
-    else:
-        screen = pygame.display.set_mode(tuple(2 * side for side in player.size))
     pygame.display.set_caption("Clanki")
     return screen
 

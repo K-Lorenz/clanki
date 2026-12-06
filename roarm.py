@@ -21,7 +21,7 @@ import math
 from contextlib import nullcontext
 from pathlib import Path
 
-from arm_workspace import MotionDenied, Workspace, xyz
+from arm_workspace import MotionDenied, Workspace, WorkspaceCollision, xyz
 
 TEMPERATURE_INTERVAL = 5.0  # s zwischen Messungen, gemeinsam für alle offenen Browser
 TEMPERATURE_MAX_AGE = 15.0
@@ -71,6 +71,10 @@ EMPTY_T = 3.08     # rad: geht der Greifer weiter zu (leer gemessen: 3.135), hä
 
 class WorkspaceLoadError(ValueError):
     """Die gespeicherten Grenzen lassen sich vor der Portfreigabe nicht sicher laden."""
+
+
+class StartupParkDenied(MotionDenied):
+    """Ein Sperrbereich hat das Startparken vor jedem Aktorbefehl verhindert."""
 
 
 def find_port(exclude=()):
@@ -143,6 +147,7 @@ class RoArm:
         except (ValueError, OSError) as exc:
             raise WorkspaceLoadError(f"Arm-Arbeitsbereich in {path.name} ungültig: {exc}") from exc
         self._io_lock = threading.RLock()
+        self._park_actuator_attempts = None
         self._feedback_stamp = None
         self._arm_light_enabled = None
         self._temperature_wanted = threading.Event()
@@ -195,12 +200,19 @@ class RoArm:
         self.send(T=114, led=255 if enabled else 0)
 
     def _write(self, cmd):
-        if cmd["T"] not in (105, 114):
+        data = (json.dumps(cmd, allow_nan=False) + "\n").encode()
+        actuator = cmd["T"] not in (105, 114)
+        tracking_park = actuator and self._park_actuator_attempts is not None
+        if tracking_park:
+            self._park_actuator_attempts += 1  # auch bei Fehler oder Teilübertragung
+        if actuator:
             self._feedback_stamp = None
             if cmd["T"] != 106:
                 self.pos = None
-        data = (json.dumps(cmd, allow_nan=False) + "\n").encode()
-        return self.s.write(data) == len(data)
+        complete = self.s.write(data) == len(data)
+        if tracking_park and not complete:
+            raise OSError("Parkbefehl unvollständig an den RoArm übertragen.")
+        return complete
 
     def servo_temperatures(self, *, idle):
         """Aktuelle °C je Servo. Wenn der Arm belegt ist, fragt der nächste reguläre T105 mit."""
@@ -551,7 +563,28 @@ class RoArm:
     def handover(self, *, handover_motion=None):
         self.move(*HANDOVER, spd=SPEED_CARRY, handover_motion=handover_motion)
 
-    def rest(self, *, confirm_open=False):
+    def park_at_startup(self):
+        """Parkfahrt mit sicherer Unterscheidung zwischen Sperrprüfung und Aktorfehler."""
+        with self._io_lock:
+            feedback = self.feedback()
+            if feedback is None:
+                raise MotionDenied("Vor der Parkfahrt fehlt die Positionsrückmeldung des Arms.")
+            jaw = feedback.get("t")
+            self._validate_jaw(jaw)
+            if GRIP_OPEN + 0.12 < jaw < EMPTY_T:
+                raise MotionDenied("Die Backen sind beim Start teilweise geschlossen. Eine Last ist möglich.")
+            self.t = jaw
+            self._park_actuator_attempts = 0
+            try:
+                self.rest(require_feedback=True)
+            except WorkspaceCollision as exc:
+                if self._park_actuator_attempts:
+                    raise
+                raise StartupParkDenied(str(exc)) from exc
+            finally:
+                self._park_actuator_attempts = None
+
+    def rest(self, *, confirm_open=False, require_feedback=False):
         """In die Ruhepose (aus dem Kamerabild). Greifer bleibt, wie er ist. Steht der Arm tief, erst senkrecht hoch:
         das Einklappen über Gelenkwinkel zieht den Greifer sonst unterwegs über den Tisch."""
         if self._workspace.zones:
@@ -569,12 +602,16 @@ class RoArm:
                     self._confirm_release_pose(("x", "y", "z"), park, 5.0)
             return
         p = self.position()
+        if require_feedback and p is None:
+            raise MotionDenied("Vor der Parkfahrt fehlt die Positionsrückmeldung des Arms.")
         if p and p[2] < Z_ABOVE:
-            self.move(p[0], p[1], Z_ABOVE)
+            if self.move(p[0], p[1], Z_ABOVE) is False and require_feedback:
+                raise MotionDenied("Nach dem Anheben zum Parken fehlt die Positionsrückmeldung des Arms.")
         self.s.reset_input_buffer()
         b, sh, el = REST
         self.send(T=102, base=b, shoulder=sh, elbow=el, hand=self.t, spd=0, acc=0)  # spd/acc 0 = so schnell es geht
-        self.wait()
+        if self.wait() is None and require_feedback:
+            raise MotionDenied("Nach der Parkfahrt fehlt die Positionsrückmeldung des Arms.")
         if confirm_open:
             self._confirm_release_pose(("b", "s", "e"), REST, math.radians(1))
         self._feedback_stamp = None
