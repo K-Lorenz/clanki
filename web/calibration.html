@@ -16,9 +16,9 @@
     </article>
     <article><header><strong>Tischkoordinaten</strong>
       <button type="button" class="secondary outline" id="cal-3d-toggle" aria-expanded="false" aria-controls="cal-setup-panel">3D-Ansicht</button></header>
-      <canvas id="cal-map" width="640" height="480" aria-label="Grundriss ab der Schraube oben rechts. Tisch-X zeigt nach unten zum Arm, Tisch-Y nach links." aria-describedby="cal-arm-base-position"></canvas>
+      <canvas id="cal-map" width="640" height="480" aria-label="Grundriss ab der Schraube oben rechts. Tisch-X zeigt nach unten zum Arm, Tisch-Y nach links." aria-describedby="cal-arm-base-position cal-live-gripper"></canvas>
       <div id="cal-setup-panel" hidden>
-        <canvas id="cal-setup-3d" width="640" height="480" tabindex="0" aria-label="Drehbare räumliche Ansicht des Tischaufbaus" aria-describedby="cal-3d-help cal-3d-status cal-arm-base-position"></canvas>
+        <canvas id="cal-setup-3d" width="640" height="480" tabindex="0" aria-label="Drehbare räumliche Ansicht des Tischaufbaus" aria-describedby="cal-3d-help cal-3d-status cal-arm-base-position cal-live-gripper"></canvas>
         <div class="cal-orbit-controls">
           <button type="button" class="secondary outline" id="cal-3d-out" aria-label="Ansicht verkleinern">−</button>
           <button type="button" class="secondary outline" id="cal-3d-in" aria-label="Ansicht vergrößern">+</button>
@@ -27,6 +27,8 @@
         <small id="cal-3d-help">Drehen durch Ziehen oder mit den Pfeiltasten. Zoom mit Mausrad oder ±.</small>
         <small id="cal-3d-status" role="status"></small>
       </div>
+      <div class="cal-live-gripper" id="cal-live-gripper"><strong>Greiferposition · live</strong>
+        <span id="cal-live-gripper-value">Warte auf Rückmeldung …</span></div>
       <footer class="cal-legend"><span class="cal-corner-color">Tischmarken</span><span class="cal-probe-color">Prüfpunkt</span>
         <span class="cal-grip-color">Greifziel</span><span class="cal-mount-color">Kamera</span>
         <span class="cal-arm-base-color" id="cal-arm-base-position" title="Fester Ursprung des Arms (Arm X/Y/Z = 0 mm)">Armbasis<small id="cal-arm-base-coordinates"></small></span>

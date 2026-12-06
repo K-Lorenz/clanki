@@ -12,6 +12,7 @@
   const setField = (id, value) => { $(id).value = value ?? ""; };
   let draft, saved, revision, calibrated = false, selected = 0, preview, probePixel = null;
   let savedTableZ = null;
+  let liveArm = null, liveArmExpiry;
   let frame, frameRect, frameLive = false, status = {}, busyAction = false, saving = false, loading = false;
   let retryPreview = false, statusUnavailable = false;
   let previewTimer, generation = 0, previewController, toolListKey = "", statusInFlight = false;
@@ -394,6 +395,11 @@
     const [w, h] = draft.image_size;
     return w === frame.naturalWidth && h === frame.naturalHeight;
   }
+  function cameraArmPixel() {
+    const modelArm = preview?.arm;
+    if (modelArm && liveArm?.xyz_mm.every((value, i) => value === modelArm.xyz_mm[i])) return modelArm.pixel;
+    return null;
+  }
   function cameraView() {
     const {ctx, w, h} = surface("cal-camera");
     frameRect = null;
@@ -423,7 +429,7 @@
       line(ctx, segment.map(toScreen), colors.corner, 1.8);
     (preview?.raw_corners ?? draft.raw_pixels).forEach((p, i) =>
       point(ctx, toScreen(p), colors.corner, String(i + 1), i === selected ? "ring" : "dot"));
-    point(ctx, toScreen(preview?.arm?.pixel), "#ffffff", "Arm", "cross", true);
+    point(ctx, toScreen(cameraArmPixel()), "#ffffff", "Greifer", "cross", true);
     point(ctx, toScreen(preview?.probe?.grip_pixel), colors.grip, "", "ring");
     point(ctx, toScreen(preview?.probe?.pixel ?? probePixel), colors.probe, "", "cross");
     ctx.restore();
@@ -452,12 +458,14 @@
     const marks = references.filter(isPoint);
     const camera = preview?.camera_xy_mm ?? (marks.length === 4 ? ["camera_x_m", "camera_y_m"].map((key, i) =>
       Number.isFinite(draft?.[key]) ? draft[key] * 1000 : marks.reduce((sum, p) => sum + p[i], 0) / 4) : null);
-    const probe = preview?.probe, gripper = preview?.arm;
+    const probe = preview?.probe;
     let tableZ = preview?.z_table_mm ?? savedTableZ;
     if (!preview && marks.length === 4 && marks.every(p => Number.isFinite(p[2]))
         && (tableZ === null || marks.some((p, i) => p[2] !== saved?.arm_mm[i]?.[2]))) {
       tableZ = marks.reduce((sum, p) => sum + p[2], 0) / 4;
     }
+    const gripper = liveArm && {xy_mm: liveArm.xyz_mm.slice(0, 2), elbow_mm: liveArm.elbow_mm,
+      height_mm: Number.isFinite(tableZ) ? liveArm.xyz_mm[2] - tableZ : null};
     const armBase = tablePoint([0, 0], frame);
     const armBaseCoordinates = $("cal-arm-base-coordinates");
     let baseText = " · Tischbezug fehlt";
@@ -544,6 +552,40 @@
     }
     $("cal-probe-readout").textContent = text;
   }
+  function showLiveArm(arm, unavailable = "Keine aktuelle Rückmeldung") {
+    const coordinates = arm?.xyz_mm;
+    const readout = $("cal-live-gripper-value");
+    const text = coordinates ? `Arm X ${fmt(coordinates[0])} / Y ${fmt(coordinates[1])} / Z ${fmt(coordinates[2])} mm` : unavailable;
+    if (readout.textContent !== text) readout.textContent = text;
+    $("cal-live-gripper").dataset.stale = String(!coordinates);
+    if (coordinates?.every((value, i) => value === liveArm?.xyz_mm[i]) || (!arm && !liveArm)) return;
+    const oldPixel = cameraArmPixel();
+    liveArm = arm;
+    if (cameraArmPixel() !== oldPixel) cameraView();
+    mapView();
+  }
+  async function pollLiveArm() {
+    const start = performance.now();
+    try {
+      if (document.hidden) return;
+      const sample = await api("/armcal/live-position", undefined, AbortSignal.timeout(1000));
+      if (document.hidden) return;
+      clearTimeout(liveArmExpiry);
+      const coords = sample.arm?.xyz_mm;
+      const ttl = 500 - sample.age_ms - (performance.now() - start);
+      if (sample.state === "ok" && Array.isArray(coords) && coords.length === 3 && coords.every(Number.isFinite) && ttl > 0) {
+        showLiveArm(sample.arm);
+        liveArmExpiry = setTimeout(() => showLiveArm(null), ttl);
+      } else {
+        showLiveArm(null, sample.state === "disconnected" ? "Kein Arm verbunden" : "Keine aktuelle Rückmeldung");
+      }
+    } catch {
+      clearTimeout(liveArmExpiry);
+      showLiveArm(null, "Verbindung unterbrochen");
+    } finally {
+      setTimeout(pollLiveArm, document.hidden ? 500 : Math.max(0, 1000 / 6 - (performance.now() - start)));
+    }
+  }
   async function frames() {
     if (!document.hidden) {
       let url;
@@ -625,7 +667,7 @@
   window.addEventListener("clanki-setup-view", mapView);
   window.addEventListener("clanki-workspace-changed", () => { mapView(); controls(); });
   window.addEventListener("clanki-workspace-control", event => showStatus(event.detail));
-  controls(); reload(); frames(); poll();
+  controls(); reload(); frames(); poll(); pollLiveArm();
   setInterval(poll, 2200);
   setInterval(() => {
     if (document.hidden || !frameLive) return;

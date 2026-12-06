@@ -7,7 +7,7 @@ from robot import FakeRobot
 
 MODES = ("white_cap", "person", "red_hair")
 DEFAULTS = {"speed": 0.15, "detection_fps": 3, "search_angle": 180, "stop_distance": 1.5,
-            "distance_tolerance": .20, "center_tolerance": 20, "target": "white_cap"}
+            "distance_tolerance": .20, "center_tolerance": 20, "target": "white_cap", "drive_while_gripping": False}
 
 
 class FollowSettingsTest(unittest.TestCase):
@@ -31,9 +31,9 @@ class FollowSettingsTest(unittest.TestCase):
         snapshot["speed"] = 99
         self.assertEqual(brain.follow_settings, DEFAULTS)
         for values in ({"speed": .05, "detection_fps": 2, "search_angle": 0, "stop_distance": .6,
-                        "distance_tolerance": .05, "center_tolerance": 5, "target": "person"},
+                        "distance_tolerance": .05, "center_tolerance": 5, "target": "person", "drive_while_gripping": True},
                        {"speed": .30, "detection_fps": 8, "search_angle": 180, "stop_distance": 3.0,
-                        "distance_tolerance": .50, "center_tolerance": 60, "target": "red_hair"}):
+                        "distance_tolerance": .50, "center_tolerance": 60, "target": "red_hair", "drive_while_gripping": False}):
             saved = brain.set_follow_settings(**values)
             self.assertEqual(saved, values)
             saved["stop_distance"] = -1
@@ -48,6 +48,7 @@ class FollowSettingsTest(unittest.TestCase):
                                       ("stop_distance", (.59, 3.01, None)),
                                       ("distance_tolerance", (.049, .501, False, None, "0.2", math.nan)),
                                       ("center_tolerance", (0, 65, 20.5, True, None, "20", math.nan)),
+                                      ("drive_while_gripping", (0, 1, None, "true")),
                                       ("target", ("green_cap", None, True)),
                                       ("unknown", (1,))):
             for value in invalid_values:

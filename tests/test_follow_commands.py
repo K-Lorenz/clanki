@@ -115,9 +115,10 @@ class DriveSettingsHTTPTest(unittest.TestCase):
         status, raw = self.request("GET", "/follow-settings")
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(raw), {"speed": .15, "detection_fps": 3, "search_angle": 180, "stop_distance": 1.5,
-                                           "distance_tolerance": .20, "center_tolerance": 20, "target": "white_cap"})
+                                           "distance_tolerance": .20, "center_tolerance": 20, "target": "white_cap",
+                                           "drive_while_gripping": False})
         settings = {"speed": .25, "detection_fps": 6, "search_angle": 30, "stop_distance": 2.2,
-                    "distance_tolerance": .35, "center_tolerance": 35, "target": "person"}
+                    "distance_tolerance": .35, "center_tolerance": 35, "target": "person", "drive_while_gripping": True}
         status, raw = self.request("POST", "/follow-settings", settings)
         self.assertEqual((status, json.loads(raw)), (200, settings))
         self.assertEqual(self.brain.follow_settings, settings)

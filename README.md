@@ -181,6 +181,10 @@ Die Grenzen der Quader werden beim Laden oder Speichern einmal aus den Messpunkt
 
 Unter **Steuern** schließt **Greifen** die Backen an Ort und Stelle. Danach zeigt derselbe Knopf **Loslassen**. Zur Handführung den Arm abstützen und daneben **Motoren lösen** wählen. Über **Motoren festsetzen** endet die Handführung. Bei aktiven Sperrzonen führt man den Arm dafür von Hand an die angezeigte Freigabeposition zurück.
 
+Mit **Beim Greifen fahren** lässt sich die Basis beim Schließen der Backen mit dem Steuerkreuz bewegen. In dieser Phase fährt sie nur geradeaus, höchstens 0,05 m/s und nur mit freiem LiDAR-Fahrweg. Vor dem Anheben bremst sie. Die Fahreinstellungen und der Modus der Bildanalyse werden für den nächsten Dienststart gespeichert.
+
+Die Kopfzeile zeigt die Motorverriegelung und bietet **Motoren lösen** oder **Motoren festsetzen**. **Reset** neben **Stopp** startet den Clanki-Dienst nach Bestätigung im Leerlauf neu. Unter **Einmessen & Feinjustierung** zeigt die Live-Anzeige bis zu sechs gemessene Greiferpositionen pro Sekunde.
+
 Für **Fistbump anbieten** den leeren Greifer zunächst mit freien Backen schließen und der Kamera die Hand zeigen. Bei der Meldung **Fistbump bereit** kann die Person den stillstehenden Greifer antippen. Stopp, Handverlust oder Zeitablauf beenden das Angebot. Die Simulation zeigt zusätzlich eine kurze Annäherung mit Abstand.
 
 Die Kopfzeile zeigt neben der Pi-Temperatur die Temperatur der beiden Fahrservos. Links ist Servo 11, rechts Servo 12. Ein Strich steht für einen fehlenden oder veralteten Messwert.
