@@ -656,6 +656,13 @@ class Brain(DirectCommands):
                     self._say("dropped")
                     self._to("PICK")  # neu erkennen, neu greifen
                 return
+            if r.holding is not None and self.state in ("IDLE", "HANDOVER"):
+                # nach "Nimm auf"/"Übergib": Werkzeug wurde herausgenommen -> Greifer auf, Ruhepose, Arm frei
+                r.pause_handover()
+                r.arm_release()
+                self._to("IDLE")
+                self.say("Werkzeug ist weg. Ich fahre in die Ruhepose.")
+                return
         if self.goal == "bring":
             if self.state == "WAIT_RECIPIENT":
                 self._wait_for_recipient()

@@ -70,7 +70,7 @@ SPEED_HAND = 0.6   # zur Hand und ihr nach: unter 1, damit die Firmware weich be
 LIFT_MM = 40.0
 MOVE_TIMEOUT = 8.0  # s
 SETTLE = 0.2       # s unten zur Ruhe kommen, bevor der Greifer schließt
-GRIP_WAIT = 1.5    # s höchstens fürs Zugreifen; fertig, sobald der Greifer stillsteht
+GRIP_WAIT = 2.5    # s höchstens fürs Zugreifen/Öffnen; fertig, sobald der Greifer stillsteht
 PARK_JAW_WAIT = 5.0  # s: so lange beim Start auf einen ruhenden Greifer warten
 EMPTY_T = 3.08     # rad: geht der Greifer weiter zu (leer gemessen: 3.135), hält er nichts. Kalibrierknopf
 
@@ -85,7 +85,7 @@ def find_port(exclude=()):
     for port in dict.fromkeys(os.path.realpath(p) for p in ports):
         try:
             arm = RoArm(port)
-            for _ in range(5):  # der ESP32 antwortet nach dem Öffnen erst nach ~2 s (gemessen 05.12.)
+            for _ in range(12):  # der ESP32 antwortet nach dem Öffnen erst nach ~2 s, am 06.12. auch mal nach >4 s
                 if arm.position():
                     return arm
                 time.sleep(0.8)
@@ -313,10 +313,8 @@ class RoArm:
             self.t = target
         if not wait:
             return
-        if not closed:
-            time.sleep(0.6 if opening <= GRIP_OPEN + 0.1 else 0.35)
-            return
-        # Zu: warten, bis der Greifer stillsteht (am Werkzeug oder ganz zu), statt immer die volle Zeit
+        # Warten, bis der Greifer stillsteht (am Werkzeug, ganz zu oder ganz auf), statt einer festen Zeit:
+        # mit den gedruckten Aufsätzen dauerte das Öffnen länger als die früheren 0,6 s (06.12.)
         end, last = time.monotonic() + GRIP_WAIT, None
         time.sleep(0.3)
         while time.monotonic() < end:
