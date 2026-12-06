@@ -373,11 +373,13 @@ class Vision:
         return float(inside.mean()) > share
 
     def near_arm(self, poly):
-        """Teil liegt am Arm-Sockel (Arm-Basis = (0, 0) der Tisch-Kalibrierung): Sockel/Arm, kein Werkzeug."""
+        """Teil liegt überwiegend am Arm-Sockel (Arm-Basis = (0, 0) der Tisch-Kalibrierung): Sockel/Arm, kein
+        Werkzeug. Überwiegend = Median der Umrisspunkte; ein Werkzeug, das nur mit einem Ende bis an die Basis
+        reicht, zählt (06.12.: mit dem kleinsten Abstand flog es raus)."""
         if self.H is None:
             return False
         pts = cv2.perspectiveTransform(np.float32(poly).reshape(-1, 1, 2), self.H).reshape(-1, 2)
-        return float(np.hypot(*pts.T).min()) < ARM_ZONE_M
+        return float(np.median(np.hypot(*pts.T))) < ARM_ZONE_M
 
     def tools(self, dets):
         """Tischkamera: name -> Greifpunkt (x, y) in Arm-Koordinaten, m (bestes Exemplar je Werkzeug). Greifpunkt =
@@ -678,6 +680,7 @@ def selftest():
     from types import SimpleNamespace
     near = lambda poly: Vision.near_arm(SimpleNamespace(H=H1), poly)
     assert near([(-30, -30), (30, -30), (30, 30), (-30, 30)]) and not near(stick)
+    assert not near([(60, -5), (260, -5), (260, 5), (60, 5)])  # Werkzeug reicht mit einem Ende bis 6 cm an die Basis
     # Hand: rechter Arm ausgestreckt (Handgelenk weit von der Schulter), linker hängt -> rechte Hand, etwas
     # hinter dem Handgelenk in Unterarm-Richtung
     k = np.zeros((17, 3), np.float32)
