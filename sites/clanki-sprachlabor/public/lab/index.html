@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#e9edeb">
+  <base href="/lab/">
+  <title>Clanki · Sprachlabor</title>
+  <meta name="description" content="Mit Clanki sprechen, seine Mimik sehen und Roboterbefehle in der Simulation testen.">
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="gallery.css">
+</head>
+<body>
+  <svg aria-hidden="true" class="icon-set" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="i-robot" viewBox="0 0 24 24"><path d="M12 5V2m-6 4h12a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V9a3 3 0 0 1 3-3Z"/><path d="M8 11v2m8-2v2m-6 3h4"/></symbol>
+    <symbol id="i-wave" viewBox="0 0 24 24"><path d="M2 10v4m4-8v12m4-16v20m4-17v14m4-11v8m4-6v4"/></symbol>
+    <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2m-7 9v3m-3 0h6"/></symbol>
+    <symbol id="i-muted" viewBox="0 0 24 24"><path d="m3 3 18 18M9 9v3a3 3 0 0 0 5 2m1-4V5a3 3 0 0 0-5.8-1M5 10v2a7 7 0 0 0 12 5m2-4v-3m-7 9v3m-3 0h6"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="m8 5 11 7-11 7Z" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="m3 3 18 9-18 9 3-9-3-9Zm3 9h15"/></symbol>
+    <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 4h16v13H9l-5 4V4Z"/><path d="M8 9h8m-8 4h5"/></symbol>
+    <symbol id="i-code" viewBox="0 0 24 24"><path d="m3 7 5 5-5 5m8 0h9"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></symbol>
+  </svg>
+  <header class="topbar"><div class="shell topbar-inner">
+    <div class="brand"><span class="brand-mark"><svg class="icon"><use href="#i-robot"/></svg></span>Clanki</div>
+    <div class="private"><svg class="icon"><use href="#i-lock"/></svg>Privater Testraum</div>
+  </div></header>
+  <main class="shell">
+    <section class="page-heading" aria-labelledby="page-title">
+      <div><h1 id="page-title">Sprachlabor<span aria-hidden="true">.</span></h1>
+      <p id="lab-description">Sprich mit Clanki und teste seine Roboterbefehle in der Simulation.</p></div>
+      <div class="session-status" role="status"><i class="indicator"></i><span id="state-label">Gespräch inaktiv</span></div>
+    </section>
+    <div class="lab-tabs" role="tablist" aria-label="Sprachlabor">
+      <button type="button" id="tab-gespraech" role="tab" aria-selected="true" aria-controls="panel-gespraech"><svg class="icon" aria-hidden="true"><use href="#i-mic"/></svg>Gespräch</button>
+      <button type="button" id="tab-emotes" role="tab" aria-selected="false" aria-controls="panel-emotes" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="#i-robot"/></svg>Emotes</button>
+    </div>
+    <div id="panel-gespraech" role="tabpanel" aria-labelledby="tab-gespraech">
+    <div class="workbench">
+      <section class="console" aria-labelledby="console-title">
+        <div class="console-header"><h2 id="console-title"><svg class="icon"><use href="#i-robot"/></svg>Clanki</h2><i class="vents" aria-hidden="true"></i></div>
+        <div class="monitor">
+          <div class="face-viewport">
+            <canvas id="face" width="320" height="192" role="img" aria-label="Clankis Gesicht – bereit"></canvas>
+            <img id="wifi-off" src="wifi-off.png" width="24" height="24" alt="Hotspot getrennt" hidden>
+          </div>
+        </div>
+        <div class="face-label"><span>Aktueller Ausdruck</span><strong id="emotion">Bereit</strong></div>
+        <div class="voice-controls">
+          <button type="button" class="talk" id="talk"><svg class="icon"><use href="#i-mic"/></svg><span>Gespräch starten</span></button>
+          <button type="button" class="mute" id="mute" aria-label="Mikrofon stummschalten" title="Mikrofon stummschalten" aria-pressed="false" disabled><svg class="icon"><use href="#i-mic"/></svg></button>
+        </div>
+        <div class="audition">
+          <label for="cue"><svg class="icon"><use href="#i-wave"/></svg>Tonprobe</label>
+          <div class="selector"><select id="cue">
+            <option value="happy">Froh</option><option value="curious">Neugierig</option><option value="excited">Begeistert</option>
+            <option value="confused">Ratlos</option><option value="disappointed">Enttäuscht</option><option value="worried">Besorgt</option>
+            <option value="surprised">Überrascht</option><option value="sleepy">Müde</option><option value="listening">Aufwachen</option>
+            <option value="stopped">Stopp</option><option value="picking">Greifen</option><option value="offering">Überreichen</option>
+          </select><svg class="icon"><use href="#i-down"/></svg></div>
+          <button type="button" id="audition" class="audition-play" title="Tonprobe abspielen" aria-label="Tonprobe abspielen"><svg class="icon"><use href="#i-play"/></svg></button>
+        </div>
+        <div class="hotspot-test">
+          <label for="hotspot">Hotspot simulieren</label>
+          <div class="selector"><select id="hotspot">
+            <option value="connected">Verbunden</option>
+            <option value="disconnected">Getrennt</option>
+          </select><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></div>
+        </div>
+      </section>
+      <section class="panel transcript-panel" aria-labelledby="transcript-title">
+        <header class="panel-header"><h2 id="transcript-title"><svg class="icon"><use href="#i-chat"/></svg>Gespräch</h2><span class="time"><svg class="icon"><use href="#i-clock"/></svg><span id="timer" aria-label="Gesprächsdauer">00:00</span></span></header>
+        <div class="messages" id="messages" role="log" aria-live="polite" aria-label="Gesprächsverlauf" tabindex="0">
+          <div class="empty-transcript" id="conversation-empty"><svg class="wave-hero" aria-hidden="true" viewBox="0 0 90 60"><path d="M3 27v6m8-12v18m8-23v28m8-35v42m8-34v26m8-39v52m8-44v36m8-29v22m8-30v38m8-30v22m8-14v6"/></svg>
+            <h3>Das Gespräch ist noch still.</h3><p>Starte das Mikrofon und sag zum Beispiel<br><q>Clanki, bring mir die Ratsche.</q></p></div>
+        </div>
+        <div class="error" id="error" role="alert" hidden></div>
+        <form class="composer" id="composer"><label class="sr-only" for="message">Nachricht an Clanki</label>
+          <input id="message" autocomplete="off" type="text" maxlength="1600" placeholder="Nachricht an Clanki …" disabled>
+          <button id="send" type="submit" class="send" title="Nachricht senden" aria-label="Nachricht senden" disabled><svg class="icon"><use href="#i-send"/></svg></button></form>
+      </section>
+    </div>
+    <section class="panel commands-panel" aria-labelledby="commands-title">
+      <header class="panel-header"><h2 id="commands-title"><svg class="icon"><use href="#i-code"/></svg>Befehlsprotokoll</h2><span class="simulation-label">Simulation</span></header>
+      <p id="commands-empty" class="command-empty">Sobald Clanki ein Werkzeug greift, fährt oder anhält, erscheint der Befehl hier.</p>
+      <div id="commands" role="log" aria-live="polite" aria-label="Simulierte Roboterbefehle"></div>
+    </section>
+    <footer><span class="voice-provider"><i aria-hidden="true"></i>ElevenLabs</span><span>Sprachverbindung</span></footer>
+    </div>
+    <section id="panel-emotes" role="tabpanel" aria-labelledby="tab-emotes" hidden>
+      <p id="gallery-error" class="error" role="alert" hidden></p>
+      <div id="gallery"><p role="status">Gesichter werden geladen …</p></div>
+    </section>
+  </main>
+  <script type="module" src="ui.js"></script>
+</body>
+</html>
