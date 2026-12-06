@@ -1,0 +1,228 @@
+{
+  "wheel_60mm_core": {
+    "bounds_mm": [
+      [
+        -27.0,
+        -27.0,
+        0.0
+      ],
+      [
+        27.0,
+        27.0,
+        24.0
+      ]
+    ],
+    "volume_cm3": 29.389,
+    "triangles": 9616,
+    "watertight": true,
+    "connected_components": 1
+  },
+  "wheel_60mm_tire_TPU": {
+    "bounds_mm": [
+      [
+        -30.0,
+        -30.0,
+        0.0
+      ],
+      [
+        30.0,
+        30.0,
+        24.0
+      ]
+    ],
+    "volume_cm3": 11.473,
+    "triangles": 10656,
+    "watertight": true,
+    "connected_components": 1
+  },
+  "wheel_80mm_core": {
+    "bounds_mm": [
+      [
+        -37.0,
+        -37.0,
+        0.0
+      ],
+      [
+        37.0,
+        37.0,
+        24.0
+      ]
+    ],
+    "volume_cm3": 49.886,
+    "triangles": 9616,
+    "watertight": true,
+    "connected_components": 1
+  },
+  "wheel_80mm_tire_TPU": {
+    "bounds_mm": [
+      [
+        -39.99203109741211,
+        -40.0,
+        0.0
+      ],
+      [
+        40.0,
+        40.0,
+        24.0
+      ]
+    ],
+    "volume_cm3": 15.502,
+    "triangles": 10676,
+    "watertight": true,
+    "connected_components": 1
+  },
+  "wheel_100mm_core": {
+    "bounds_mm": [
+      [
+        -47.0,
+        -47.0,
+        0.0
+      ],
+      [
+        47.0,
+        47.0,
+        24.0
+      ]
+    ],
+    "volume_cm3": 74.466,
+    "triangles": 9616,
+    "watertight": true,
+    "connected_components": 1
+  },
+  "wheel_100mm_tire_TPU": {
+    "bounds_mm": [
+      [
+        -49.992332458496094,
+        -50.0,
+        0.0
+      ],
+      [
+        50.0,
+        50.0,
+        24.0
+      ]
+    ],
+    "volume_cm3": 19.577,
+    "triangles": 10880,
+    "watertight": true,
+    "connected_components": 1
+  },
+  "wheel_120mm_core": {
+    "bounds_mm": [
+      [
+        -57.0,
+        -57.0,
+        0.0
+      ],
+      [
+        57.0,
+        57.0,
+        24.0
+      ]
+    ],
+    "volume_cm3": 103.129,
+    "triangles": 9616,
+    "watertight": true,
+    "connected_components": 1
+  },
+  "wheel_120mm_tire_TPU": {
+    "bounds_mm": [
+      [
+        -59.99253463745117,
+        -60.0,
+        0.0
+      ],
+      [
+        60.0,
+        60.0,
+        24.0
+      ]
+    ],
+    "volume_cm3": 23.653,
+    "triangles": 11088,
+    "watertight": true,
+    "connected_components": 1
+  },
+  "horn_fit_pocket_20.15mm": {
+    "bounds_mm": [
+      [
+        -16.0,
+        -16.0,
+        0.0
+      ],
+      [
+        16.0,
+        16.0,
+        6.5
+      ]
+    ],
+    "volume_cm3": 4.594,
+    "triangles": 4368,
+    "watertight": true,
+    "connected_components": 1
+  },
+  "horn_fit_pocket_20.25mm": {
+    "bounds_mm": [
+      [
+        -16.0,
+        -16.0,
+        0.0
+      ],
+      [
+        16.0,
+        16.0,
+        6.5
+      ]
+    ],
+    "volume_cm3": 4.592,
+    "triangles": 4368,
+    "watertight": true,
+    "connected_components": 1
+  },
+  "horn_fit_pocket_20.35mm": {
+    "bounds_mm": [
+      [
+        -16.0,
+        -16.0,
+        0.0
+      ],
+      [
+        16.0,
+        16.0,
+        6.5
+      ]
+    ],
+    "volume_cm3": 4.59,
+    "triangles": 4368,
+    "watertight": true,
+    "connected_components": 1
+  },
+  "horn_fit_pocket_20.45mm": {
+    "bounds_mm": [
+      [
+        -16.0,
+        -16.0,
+        0.0
+      ],
+      [
+        16.0,
+        16.0,
+        6.5
+      ]
+    ],
+    "volume_cm3": 4.588,
+    "triangles": 4368,
+    "watertight": true,
+    "connected_components": 1
+  },
+  "scope": {
+    "verification": "Mesh geometry only; no physical fit, strength, or 20 kg load test.",
+    "units": "mm",
+    "default_horn_pocket_mm": 20.25,
+    "horn_pitch_circle_mm": 14.0,
+    "hole_diameter_mm": 3.4,
+    "pocket_depth_mm": 0.6,
+    "tire_diametral_interference_mm": 0.4,
+    "tread_axial_ramp_mm": 1.2
+  }
+}
