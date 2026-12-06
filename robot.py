@@ -48,6 +48,7 @@ class Robot(Protocol):
     def person(self) -> tuple[float, float] | None: ...  # Vorderkamera: (winkel, distanz) oder None
     def pose(self) -> tuple[float, float, float]: ...  # x, y, Fahrtrichtung in der Karte
     def set_follow_appearance(self, appearance: str | None, *, lock_target: bool = False) -> None: ...
+    def has_locked_recipient(self) -> bool: ...  # erfasster Empfänger bleibt auch bei einer Sichtlücke gebunden
     def follow_person(self) -> tuple[float, float] | None: ...  # frische Sichtung mit gewähltem Kopfmerkmal
     def follow_image_offset(self) -> float | None: ...  # Ziel im aktuellen Bild: +1 links, 0 Mitte, -1 rechts
     def follow_search_ready(self) -> bool: ...  # frisches Kamerabild, Ziel fehlt eindeutig
@@ -59,7 +60,9 @@ class Robot(Protocol):
     def set_arm_light(self, enabled: bool) -> None: ...
     def arm_light_state(self) -> dict[str, bool | None]: ...  # verfügbar und zuletzt gesendeter Schaltzustand
     def arm_pick(self, name: str, x: float, y: float) -> bool | None: ...  # False bei veralteter Greiffreigabe
-    def arm_handover(self) -> None: ...
+    def arm_handover(self) -> bool | None: ...  # False, wenn das Angebot nicht starten konnte
+    def pause_handover(self) -> None: ...  # weitere Angebote und noch ausstehendes Öffnen widerrufen
+    def handover_opened(self) -> bool: ...  # Öffnungsbefehl für genau diesen Empfänger übertragen
     def arm_release(self, *, require_recipient: bool = False) -> None: ...  # Greifer auf, Arm zurück in Ruhepose
     def operator_grip(self, closed: bool) -> str: ...  # nur die Backen an Ort und Stelle betätigen
     def offer_fistbump(self) -> None: ...  # gezieltes Angebot oder ValueError mit Grund
@@ -93,6 +96,9 @@ class FakeRobot:
         self.person_pos = [6.0, 4.0]
         self.person_appearance = "white_cap"
         self._follow_appearance = None
+        self._follow_locked = False
+        self._recipient_acquired = False
+        self._released_to_recipient = False
         self.obstacles = [(4.0, 2.5, 0.4)]  # (x, y, radius)
         self.active_nudge = None
         self.nudge_fraction = 0.0
@@ -140,10 +146,19 @@ class FakeRobot:
 
     def set_follow_appearance(self, appearance, *, lock_target=False):
         self._follow_appearance = appearance
+        self._follow_locked = lock_target
+        self._recipient_acquired = False
+        self._released_to_recipient = False
+
+    def has_locked_recipient(self):
+        return self._recipient_acquired and not self.follow_ambiguous()
 
     def follow_person(self):
         if self._follow_appearance and self._follow_appearance in ("person", self.person_appearance):
-            return self.person()
+            target = self.person()
+            if target is not None and self._follow_locked:
+                self._recipient_acquired = True
+            return target
         return None
 
     def follow_search_ready(self):
@@ -200,16 +215,27 @@ class FakeRobot:
             self._busy_until = self.clock()
 
     def arm_handover(self):
+        if self.holding is None or self.handover_opened():
+            return
         self.arm = "handover"
         self._hold(1.5)
+
+    def pause_handover(self):
+        # Die Simulation setzt die Pose sofort; eine bereits gestartete Bewegung läuft zeitlich aus.
+        pass
+
+    def handover_opened(self):
+        return self._released_to_recipient
 
     def arm_release(self, *, require_recipient=False):
         if require_recipient:
             from brain import ARRIVE_AT
             recipient = self.follow_person()
-            if (self.follow_ambiguous() or not valid_scan(self.scan()) or recipient is None
+            if (not self._follow_locked or self.holding is None or self.handover_opened()
+                    or self.follow_ambiguous() or not valid_scan(self.scan()) or recipient is None
                     or not 0 < recipient[1] <= ARRIVE_AT):
                 return
+            self._released_to_recipient = True
         self.holding, self.arm = None, "home"
         self.manual_grip = False
         self._hold(1.5)

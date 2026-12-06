@@ -239,6 +239,11 @@ class CalibrationWebTests(unittest.TestCase):
             html = page.read()
             self.assertIn(b"cal-camera", html)
             self.assertIn(b'src="/setup3d.js"', html)
+            self.assertIn(b'id="cal-map"', html)
+            self.assertIn(b'id="cal-setup-3d"', html)
+            self.assertIn(b'id="zone-save"', html)
+            self.assertNotIn(b'id="zone-elevation"', html)
+            self.assertNotIn(b"Seitenansicht", html)
             self.assertIn(b'id="cal-arm-base-position"', html)
             self.assertIn(b'Armbasis<small id="cal-arm-base-coordinates">', html)
         with self.request("/setup3d.js") as script:
@@ -485,6 +490,34 @@ class CalibrationWebTests(unittest.TestCase):
             read.result(timeout=3)
             self.assertEqual(save.result(timeout=3), workspace)
         self.assertEqual(r.holding, "pliers")
+
+    def test_waiting_recipient_shows_reason_and_locks_grip_camera_and_calibration(self):
+        r = self.robot
+        brain = r.vision_brain
+        brain.goal = "bring"
+        brain._to("WAIT_RECIPIENT")
+        r.arm_dev = Mock()
+        r.front_calibrating = False
+        self.assertIn("dieselbe Person", self.api("/status")["text"])
+        controls = real_robot.operator_controls(r, brain, commands_available=True)
+        self.assertEqual(controls["grip_action"], "release")
+        self.assertFalse(controls["grip_available"])
+        self.assertIn("dieselbe Person", controls["grip_reason"])
+        blocks = self.api("/armcal/status")["blocked"]
+        self.assertTrue(blocks["save"])
+        self.assertTrue(blocks["move_point"])
+        self.assertIsNone(blocks["position"])
+        with self.assertRaises(HTTPError) as err:
+            self.api("/armcal/workspace", self.api("/armcal/workspace"))
+        self.assertEqual(err.exception.code, 409)
+        with self.assertRaisesRegex(RuntimeError, "WAIT_RECIPIENT"):
+            r.set_vision_mode("off")
+        self.assertEqual(r.vision_mode, "auto")
+        with patch.dict(real_robot.CAL_STATUS, text=""), patch.object(real_robot, "fit_front") as fit:
+            real_robot.calibrate(r, seconds=0)
+            self.assertIn("Übergabe", real_robot.CAL_STATUS["text"])
+            self.assertFalse(r.front_calibrating)
+            fit.assert_not_called()
 
     def test_save_during_real_job_stays_blocked_after_stop_until_motion_finishes(self):
         r = self.robot

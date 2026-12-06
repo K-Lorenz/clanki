@@ -47,9 +47,6 @@
 #zone-editor {margin-top: 1rem}
 #arbeitsraum .zone-compact {gap: .4rem}
 #arbeitsraum .zone-compact button {font-size: .82rem; padding: .35rem .65rem}
-#zone-section {margin-block: .9rem}
-#zone-section figcaption {color: var(--pico-color); padding-block: .25rem; font-size: .88rem}
-#zone-elevation {display: block; width: 100%; height: 155px; background: #10191e; border-radius: var(--pico-border-radius)}
 .cal-fields {display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .25rem .75rem}
 .cal-triplet {grid-template-columns: repeat(3, minmax(0, 1fr))}
 .cal-fields label {font-size: .85rem}

@@ -28,6 +28,48 @@ class DriveDuringGripTest(unittest.TestCase):
         self.assertFalse(brain.drive_manually(0.15, 0))
         self.assertEqual(robot.drive_during_grip.call_count, 1)
 
+    def test_waiting_recipient_blocks_pad_with_stationary_arm_and_tool(self):
+        robot = FakeRobot()
+        robot.drive_during_grip = Mock(return_value=True)
+        robot.arm, robot.holding = "holding", "pliers"
+        brain = Brain(robot)
+        brain.state, brain.goal = "WAIT_RECIPIENT", "bring"
+
+        for enabled in (False, True):
+            with self.subTest(drive_while_gripping=enabled):
+                brain.set_follow_settings(drive_while_gripping=enabled)
+                self.assertFalse(brain.drive_manually(0.2, 0.4))
+                self.assertEqual((robot.v, robot.w), (0, 0))
+                self.assertTrue(brain.q.empty())
+                self.assertEqual(brain.state, "WAIT_RECIPIENT")
+        robot.drive_during_grip.assert_not_called()
+
+    def test_pad_cannot_overwrite_brake_during_delivery_pause(self):
+        robot = FakeRobot()
+        robot.arm, robot.holding = "holding", "pliers"
+        robot.drive_during_grip = Mock(return_value=True)
+        brain = Brain(robot)
+        brain.state, brain.goal = "PICK", "bring"
+        brain.set_follow_settings(drive_while_gripping=True)
+        robot.pause_handover = lambda: self.assertFalse(brain.drive_manually(0.15, 0))
+
+        brain._pause_delivery()
+
+        robot.drive_during_grip.assert_not_called()
+        self.assertEqual(brain.state, "WAIT_RECIPIENT")
+        self.assertEqual((robot.v, robot.w), (0, 0))
+
+    def test_unparked_arm_blocks_manual_and_autonomous_drive(self):
+        robot = FakeRobot()
+        robot.arm = "unparked"
+        brain = Brain(robot)
+
+        self.assertFalse(brain.drive_manually(0.15, 0))
+        self.assertIn("Ruhepose", brain.follow())
+        self.assertIn("Ruhepose", brain.come())
+        self.assertTrue(brain.q.empty())
+        self.assertEqual((robot.v, robot.w), (0, 0))
+
     def test_hardware_gate_caps_speed_and_brakes_on_loss_of_clearance_or_window(self):
         robot = RealRobot.__new__(RealRobot)
         robot._grip_drive_lock = threading.RLock()

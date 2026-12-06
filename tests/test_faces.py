@@ -2,12 +2,12 @@ import json
 import unittest
 from hashlib import sha256
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pygame
 
 from brain import Brain, FACE_SLEEP_AFTER
-from face_display import FacePlayer, face_window_needs_redraw, hide_face_cursor
+from face_display import FacePlayer, face_window_needs_redraw, hide_face_cursor, open_face_screen
 from robot import FakeRobot
 
 
@@ -54,12 +54,24 @@ class BrainFaceTests(unittest.TestCase):
             delivery,
         )
         self.assertEqual(self.robot.holding, "pliers")
+        recipient = self.robot.person_pos.copy()
+        self.robot.person_pos = [30.0, 30.0]
+        self.advance(.2)
+        self.assertEqual(self.brain.state, "WAIT_RECIPIENT")
+        self.assertEqual(self.brain.cmd, (0, 0))
+        self.assertEqual(self.robot.holding, "pliers")
+        self.robot.person_pos = recipient
+        self.advance(2)
+        self.assertEqual(self.brain.state, "HANDOVER")
+        self.assertIsNotNone(self.brain.offered)
         self.brain.release()
         self.advance(0.25)
         self.assertEqual(self.brain.face, "holding")
         self.assertEqual(self.robot.holding, "pliers")
-        release = self.advance(8, until="idle")
-        self.assertTrue({"releasing", "happy", "idle"}.issubset(release), release)
+        release = self.advance(8, until="reverse")
+        self.assertTrue({"releasing", "happy", "reverse"}.issubset(release), release)
+        self.assertEqual(self.brain.state, "FOLLOW")
+        self.assertTrue(self.robot.handover_opened() and self.robot.has_locked_recipient())
         self.assertIsNone(self.robot.holding)
 
     def test_following_shows_reverse_only_with_measured_clearance(self):
@@ -177,7 +189,16 @@ class BrainFaceTests(unittest.TestCase):
         self.assertEqual(self.brain.face, "idle")
 
         self.robot.person_pos = [30.0, 30.0]
-        self.brain.bring("pliers")  # ohne Empfänger endet die strikte Übergabesuche
+        self.brain.set_follow_settings(search_angle=15)
+        self.brain.bring("pliers")
+        self.assertEqual(self.advance(20), {"searching"})
+        self.assertEqual(self.brain.state, "FIND_PERSON")
+        self.assertEqual(self.brain.cmd, (0, 0))
+        self.robot.person_pos = [self.robot.x + 2.5, self.robot.y]
+        self.advance(.1)
+        self.assertEqual(self.brain.state, "DRIVE")
+        self.assertTrue(self.robot.has_locked_recipient())
+        self.robot.person_pos = [30.0, 30.0]
         self.assertIn("disappointed", self.advance(20, until="disappointed"))
         self.advance(5)
         self.assertEqual(self.brain.face, "idle")
@@ -218,6 +239,10 @@ class BrainFaceTests(unittest.TestCase):
         self.assertIn("holding", self.advance(6, until="holding"))
         self.brain.release()
         self.advance(7)
+        self.assertEqual(self.brain.state, "FOLLOW")
+        self.assertEqual(self.brain.face, "reverse")
+        self.brain.stop()
+        self.advance(2)
         self.assertEqual(self.brain.face, "listening")
         self.brain.set_listening(False)
         self.assertEqual(self.brain.face, "idle")
@@ -236,6 +261,37 @@ class FaceCursorTests(unittest.TestCase):
         with patch("pygame.mouse.set_cursor", side_effect=pygame.error), patch("pygame.mouse.set_visible") as visible:
             hide_face_cursor()
         visible.assert_called_once_with(False)
+
+    def test_native_wayland_hides_its_cursor_surface(self):
+        with (patch("pygame.display.get_init", return_value=True),
+              patch("pygame.display.get_driver", return_value="wayland"),
+              patch("pygame.mouse.set_cursor"), patch("pygame.mouse.set_visible") as visible):
+            hide_face_cursor()
+        visible.assert_called_once_with(False)
+
+    def test_fullscreen_prefers_wayland_and_falls_back_if_it_cannot_open(self):
+        import os
+
+        calls = []
+        screen = object()
+
+        def create(player, fullscreen):
+            calls.append(os.environ.get("SDL_VIDEODRIVER"))
+            if fullscreen and calls[-1] == "wayland":
+                raise pygame.error("Fullscreen unavailable")
+            return screen
+
+        with (patch.dict(os.environ, {"WAYLAND_DISPLAY": "wayland-0"}, clear=True),
+              patch("face_display.sys.platform", "linux"),
+              patch("pygame.display.get_init", return_value=False),
+              patch("pygame.display.quit") as quit_display,
+              patch("pygame.display.set_caption"), patch("face_display.hide_face_cursor") as hide,
+              patch("face_display._create_face_window", side_effect=create)):
+            self.assertIs(open_face_screen(Mock(), full=True), screen)
+            self.assertNotIn("SDL_VIDEODRIVER", os.environ)
+        self.assertEqual(calls, ["wayland", None])
+        quit_display.assert_called_once_with()
+        hide.assert_called_once_with()
 
     def test_fullscreen_restores_cursor_on_reentry_and_restore(self):
         with patch("face_display.hide_face_cursor") as hide:

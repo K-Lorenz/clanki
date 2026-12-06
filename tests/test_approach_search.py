@@ -35,7 +35,10 @@ class ApproachSearchTest(unittest.TestCase):
     def check_exit(self, action, side):
         self.person_at(side)
         self.start(action)
-        self.tick()
+        for _ in range(120):
+            self.tick()
+            if self.robot.v > 0:
+                break
         self.assertGreater(self.robot.v, 0)
         self.robot.person_pos = [20, 20]
         self.tick()
@@ -158,14 +161,114 @@ class ApproachSearchTest(unittest.TestCase):
         self.assertTrue(any(line in LINES["lost"] for line in said))
         self.assertFalse(any(line in LINES["here"] for line in said))
 
-    def test_initial_bring_search_still_aborts_without_a_recipient(self):
+    def test_initial_bring_can_acquire_after_an_empty_sweep_and_ambiguity(self):
         self.robot.person_pos = [20, 20]
         self.start("bring")
-        for _ in range(200):
+        for _ in range(250):
             self.tick(.1)
-        self.assertEqual(self.brain.state, "IDLE")
+        self.assertEqual(self.brain.state, "FIND_PERSON")
+        self.assertAlmostEqual(math.degrees(self.robot.th), 20.0, delta=.25)
+        self.assertEqual(self.brain.cmd, (0, 0))
+        with patch.object(self.robot, "follow_ambiguous", return_value=True), \
+                patch.object(self.robot, "set_follow_appearance", wraps=self.robot.set_follow_appearance) as selector:
+            self.tick()
+            self.assertEqual(self.brain.cmd, (0, 0))
+            selector.assert_called_once_with("person", lock_target=True)
+        self.person_at(0, 2.0)
+        self.tick()
+        self.assertEqual(self.brain.state, "DRIVE")
+        self.assertGreater(self.robot.v, 0)
+        self.assertIn("pliers", self.robot.on_table)
+
+    def test_bring_turns_towards_the_live_head_then_picks_at_reach(self):
+        self.brain.set_follow_settings(stop_distance=2.8, center_tolerance=10, speed=.05)
+        self.person_at(20, 1.7)
+        self.start("bring")
+        self.assertEqual(self.robot.v, 0)
+        slow_turn = self.robot.w
+        self.assertGreater(slow_turn, 0)
+        self.brain.set_follow_settings(speed=.30)
+        self.person_at(-20, 1.7)  # dieselbe Person geht seitlich weiter
+        self.brain.tick(.05)
+        self.assertEqual(self.robot.v, 0)
+        self.assertLess(self.robot.w, -slow_turn)
+        self.person_at(0, 1.5)  # schon im üblichen Folgeabstand, für eine Übergabe noch zu weit
+        self.brain.tick(.05)
+        self.assertGreater(self.robot.v, 0)
+        self.assertEqual(self.brain.state, "DRIVE")
+        self.person_at(20, .70)  # der nahe Körper im LiDAR blockiert die Drehung
+        self.brain.tick(.05)
+        self.assertEqual(self.brain.cmd, (0, 0))
+        self.assertEqual(self.brain.state, "DRIVE")
+        self.person_at(0, .751)
+        self.brain.tick(.05)
+        self.assertEqual(self.brain.state, "DRIVE")
+        self.person_at(0, .75)
+        self.brain.tick(.05)
+        self.assertEqual(self.brain.state, "PICK")
         self.assertEqual(self.brain.cmd, (0, 0))
         self.assertIn("pliers", self.robot.on_table)
+
+    def test_slow_bring_reaches_handover_range_with_the_normal_standoff_set_to_three_meters(self):
+        self.brain.set_follow_settings(speed=.05, stop_distance=3, distance_tolerance=.05)
+        self.person_at(0, 1.45)
+        self.start("bring")
+        self.assertGreater(self.robot.v, 0)
+        for _ in range(1200):
+            self.tick(.05)
+            if self.brain.state == "PICK":
+                break
+        self.assertEqual(self.brain.state, "PICK")
+        self.assertEqual(self.brain.cmd, (0, 0))
+        self.assertLessEqual(self.robot.follow_person()[1], .75)
+        self.assertEqual(getattr(self.robot, "collisions", 0), 0)
+
+    def test_delivery_avoids_the_table_while_the_person_is_near_the_image_edge(self):
+        self.robot.x = self.robot.y = 1.0
+        self.robot.obstacles = [(4.0, 2.5, .4)]
+        self.robot.person_pos = [6.0, 4.0]
+        self.start("bring")
+        passed_with_target_at_edge = False
+        for _ in range(1600):
+            self.tick()
+            if self.brain.state == "PICK":
+                break
+            self.assertEqual(self.brain.state, "DRIVE")
+            self.assertLessEqual(abs(self.robot.w), 1.0)
+            self.assertTrue(0 <= self.robot.v <= .15)
+            if self.robot.v == 0 and self.robot.w:
+                self.assertGreater(min(d for _, d in self.robot.scan()), .60)
+            if self.robot.v > 0 and abs(self.robot.follow_image_offset()) > .65:
+                passed_with_target_at_edge = True
+        self.assertTrue(passed_with_target_at_edge)
+        self.assertEqual(self.brain.state, "PICK")
+        self.assertEqual(self.brain.cmd, (0, 0))
+        self.assertEqual(getattr(self.robot, "collisions", 0), 0)
+
+    def test_sideways_only_corridor_does_not_bypass_the_turn_guard(self):
+        self.person_at(0, 2.0)
+        for scan in ([(0, .50), (math.pi / 2, 4.0)], [(a, .50) for a, _ in self.robot.scan()]):
+            with self.subTest(scan=scan), patch.object(self.robot, "scan", return_value=scan):
+                self.start("bring")
+                self.assertEqual(self.brain.cmd, (0, 0))
+                self.assertEqual(self.brain.state, "DRIVE")
+
+    def test_unloaded_home_arm_reapproaches_same_recipient_without_rebinding(self):
+        self.person_at(0, .65)
+        self.start("bring")
+        self.assertEqual(self.brain.state, "PICK")
+        self.person_at(0, 1.25)
+        with patch.object(self.robot, "set_follow_appearance", wraps=self.robot.set_follow_appearance) as selector:
+            self.brain.tick(.05)
+            self.brain.tick(.05)
+            self.assertEqual(self.brain.state, "DRIVE")
+            self.assertGreater(self.robot.v, 0)
+            self.assertIsNone(self.robot.holding)
+            self.person_at(0, .65)
+            self.brain.tick(.05)
+            self.assertEqual(self.brain.state, "PICK")
+            self.assertEqual(self.brain.cmd, (0, 0))
+            selector.assert_not_called()
 
     def test_intermediate_stops_and_reaching_the_waypoint_do_not_announce_arrival(self):
         said = []

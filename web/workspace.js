@@ -185,10 +185,9 @@
     arm = next; controls();
   });
 
-  function boxCorners(box, vertical = false) {
-    const [x0, y0, z0] = box.min, [x1, y1, z1] = box.max;
-    return vertical ? [[x0,y0,z0], [x1,y0,z0], [x1,y0,z1], [x0,y0,z1]]
-      : [[x0,y0,z0], [x1,y0,z0], [x1,y1,z0], [x0,y1,z0]];
+  function boxCorners(box) {
+    const [x0, y0, z0] = box.min, [x1, y1] = box.max;
+    return [[x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0]];
   }
   function plotPoints() {
     const active = saved?.arm_workspace.zones ?? [];
@@ -197,13 +196,13 @@
       return b ? [...points, ...boxCorners(b)] : [];
     });
   }
-  function drawFootprints(ctx, project, vertical = false) {
+  function drawFootprints(ctx, project) {
     if (!saved) return;
     const active = saved.arm_workspace.zones;
     function box(z, index, pending) {
       const b = bounds(z.points_mm);
       if (!b) return;
-      const polygon = boxCorners(b, vertical).map(project);
+      const polygon = boxCorners(b).map(project);
       ctx.fillStyle = pending ? "rgba(255,195,103,.13)" : "rgba(255,110,121,.19)";
       ctx.strokeStyle = pending ? "#ffd381" : "#ff8590";
       ctx.setLineDash(pending ? [5, 3] : []); ctx.lineWidth = 2;
@@ -226,47 +225,9 @@
     });
     ctx.restore();
   }
-  function elevation(all) {
-    const canvas = $("zone-elevation"), w = canvas.clientWidth, h = canvas.clientHeight;
-    if (!w || !h) return;
-    const ratio = Math.min(devicePixelRatio || 1, 2);
-    if (canvas.width !== Math.round(w * ratio) || canvas.height !== Math.round(h * ratio)) {
-      canvas.width = Math.round(w * ratio); canvas.height = Math.round(h * ratio);
-    }
-    const ctx = canvas.getContext("2d");
-    ctx.setTransform(ratio, 0, 0, ratio, 0, 0); ctx.clearRect(0, 0, w, h);
-    ctx.font = "12px system-ui, sans-serif";
-    const b = bounds([[0, 0, 0], ...all]);
-    const spanX = Math.max(50, b.max[0] - b.min[0]), spanZ = Math.max(50, b.max[2] - b.min[2]);
-    const scale = Math.min((w - 60) / spanX, (h - 42) / spanZ);
-    const midX = (b.min[0] + b.max[0]) / 2, midZ = (b.min[2] + b.max[2]) / 2;
-    const project = p => [w / 2 + (p[0] - midX) * scale, h / 2 - (p[2] - midZ) * scale];
-    const [ox, oz] = project([0, 0, 0]);
-    const wanted = 55 / scale, decade = 10 ** Math.floor(Math.log10(wanted));
-    const step = ([1, 2, 5, 10].find(n => n * decade >= wanted) ?? 10) * decade;
-    ctx.strokeStyle = "#293a43"; ctx.fillStyle = "#9eafb7"; ctx.beginPath();
-    for (let x = Math.ceil(b.min[0] / step) * step; x <= b.max[0]; x += step) {
-      const px = project([x, 0, 0])[0];
-      ctx.moveTo(px, 14); ctx.lineTo(px, h - 17);
-      if (x !== 0) ctx.fillText(fmt(x), px + 2, h - 4);
-    }
-    for (let z = Math.ceil(b.min[2] / step) * step; z <= b.max[2]; z += step) {
-      const py = project([0, 0, z])[1];
-      ctx.moveTo(12, py); ctx.lineTo(w - 12, py);
-      if (z !== 0) ctx.fillText(fmt(z), 2, py - 3);
-    }
-    ctx.stroke();
-    ctx.strokeStyle = "#81949e"; ctx.lineWidth = 1; ctx.beginPath();
-    ctx.moveTo(12, oz); ctx.lineTo(w - 12, oz); ctx.moveTo(ox, 10); ctx.lineTo(ox, h - 10); ctx.stroke();
-    ctx.fillStyle = "#dce6e9"; ctx.fillText("+X →", w - 39, oz - 4); ctx.fillText("+Z ↑", ox + 3, 13);
-    ctx.fillText("0", ox - 9, oz + 11);
-    drawFootprints(ctx, project, true);
-  }
   function redraw() {
-    const all = plotPoints(), b = bounds(points());
-    $("zone-section").hidden = !all.length;
-    $("zone-legend").hidden = !all.length;
-    if (all.length) elevation(all);
+    $("zone-legend").hidden = !plotPoints().length;
+    const b = bounds(points());
     let text = "Durchgezogen: gespeichert. Gestrichelt: Entwurf.";
     if (b) {
       const dimensions = b.max.map((v, i) => fmt(v - b.min[i])).join(" × ");
@@ -282,6 +243,5 @@
         .map(z => ({...bounds(z.points_mm), name: z.name, pending: true}))].filter(zone => zone.min && zone.max);
   }
   window.clankiWorkspace = {dirty, plotPoints, drawFootprints, volumes};
-  new ResizeObserver(() => elevation(plotPoints())).observe($("zone-elevation"));
   load();
 })();

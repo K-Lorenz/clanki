@@ -19,6 +19,10 @@ class MotionDenied(ValueError):
     """Bewegung wurde nicht zur Ausführung freigegeben."""
 
 
+class WorkspaceCollision(MotionDenied):
+    """Das Arm-Modell überlappt einen gespeicherten Sperrbereich."""
+
+
 L2 = math.hypot(236.82, 30.0)
 L3 = math.hypot(280.15, 1.73)
 SHOULDER_OFFSET = math.atan2(30.0, 236.82)
@@ -219,7 +223,7 @@ class Workspace:
         def check(bounds, radius, label):
             for zone in self.zones:
                 if _overlaps(bounds, zone.bounds, radius + self.clearance_mm):
-                    raise MotionDenied(f"{label} oder sein Bewegungsweg berührt Sperrbereich „{zone.name}“.")
+                    raise WorkspaceCollision(f"{label} oder sein Bewegungsweg berührt Sperrbereich „{zone.name}“.")
 
         check(((-75, 75), (-75, 75), (-140, 25)), 0, "Sockel")
         # Endpunkt-Bereiche jedes geraden Teilstücks umschließen dessen konvexe Hülle.
