@@ -2139,7 +2139,9 @@ def serve(robot, port, wake=None, stop=None, command=None, abort=None, brain=Non
 
     def refresh_tools():  # Werkzeugerkennung für die Tischansicht, nur solange jemand zuschaut
         while server.fileno() >= 0:
-            if getattr(robot, "table_watchers", 0) > 0 and getattr(robot, "vision_mode", "auto") != "off":
+            # nur bei ruhendem Arm: während einer Fahrt hielt sie Arm und Schatten für Zangen (06.12.)
+            if (getattr(robot, "table_watchers", 0) > 0 and getattr(robot, "vision_mode", "auto") != "off"
+                    and robot.arm == "home" and not robot.busy()):
                 robot.tools(max_age=TABLE_REFRESH)
             time.sleep(TABLE_REFRESH)
     threading.Thread(target=refresh_tools, daemon=True).start()
