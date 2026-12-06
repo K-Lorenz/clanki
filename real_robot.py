@@ -1451,12 +1451,33 @@ def _speichern(robot, e):
     robot.reload_greifen()
 
 
+def greifpunkt_setzen(robot, name, xy):
+    """Klick auf das Werkzeug im zuletzt erkannten Tischbild = dort greifen (ersetzt den bisherigen Greifpunkt
+    dieses Werkzeugs; Clanki findet die Stelle am Aussehen wieder, auch wenn es anders liegt)."""
+    import cv2
+    import table
+    frame, dets = robot.table_frame, [d for d in robot.table_dets if d["name"] == name]
+    hit = [d for d in dets if cv2.pointPolygonTest(d["poly"], xy, False) >= 0]
+    if frame is None or not hit:
+        return f"Klick liegt nicht auf {name}. Erst „zeigen“ (Arm fest und aus dem Bild), dann aufs Werkzeug klicken."
+    finder = robot.table_source()[0].tool_finder
+    with robot._detect_lock:
+        table.save_grasps([(frame, hit[0]["poly"].astype("int32").reshape(-1, 1, 2), name, xy, True)],
+                          embed=finder.embed, replace=True)
+        finder.reload()
+        robot._tools_cache = None
+    GREIFEN["roh"] = None
+    return f"Greifpunkt für {name} gespeichert. „zeigen“ prüft, ob der lila Kreis jetzt dort sitzt."
+
+
 def greifen_aktion(robot, brain, action, data):
     """Ein Schritt auf der Seite Greifen. -> Meldung."""
     import greifen
     import roarm
     arm = robot.arm_dev
     e = greifen.Einmessung(robot.greifen.daten())
+    if action == "klick" and data.get("modus") == "greifpunkt":
+        return greifpunkt_setzen(robot, data.get("name"), (float(data["x"]), float(data["y"])))
     if action == "klick":
         GREIFEN["px"] = (float(data["x"]), float(data["y"]))
         return "Bildpunkt gesetzt. Arm festhalten, „Arm locker“, Greifermitte auf die Marke, „Punkt übernehmen“."
@@ -1599,6 +1620,9 @@ def greifen_page():
 <article><p id=info class=hint></p>
 <p id=msg class=msg role=status style="position:fixed;left:1rem;right:1rem;bottom:1rem;z-index:10;margin:0;
  border:2px solid var(--pico-primary);font-weight:600"></p>
+<fieldset><legend>Klick ins Bild setzt</legend>
+<label><input type=radio name=modus value=marke checked> Einmess-Marke</label>
+<label><input type=radio name=modus value=greifpunkt> Greifpunkt am gewählten Werkzeug</label></fieldset>
 <details open><summary><strong>1 · Punkte</strong></summary>
 <p class=hint>Marke (Münze, Klebepunkt) auf den Tisch legen und im Bild anklicken. Arm festhalten, „Arm locker“,
 Greifermitte (zwischen den Backen) genau auf die Marke setzen, „Punkt übernehmen“. 5–6 Punkte über den ganzen Tisch
@@ -1607,6 +1631,9 @@ verteilt. Rote Punkte (Restfehler über 5 mm) löschen und neu messen.</p>
 <button class=secondary data-a=fest>Arm fest</button></div>
 <div class=actions><button class="secondary outline" data-a=punkt_weg>Letzten Punkt löschen</button>
 <button class="secondary outline" data-a=punkte_neu>Alle Punkte löschen</button></div></details>
+<details open><summary><strong>Greifpunkt festlegen</strong></summary>
+<p class=hint>Werkzeug wählen, „zeigen“, oben „Greifpunkt“ wählen und im Bild auf die Stelle klicken, an der gegriffen
+werden soll (z. B. Ratsche: am Griff). Gilt ab sofort für Greiftest und Aufträge.</p></details>
 <details open><summary><strong>2 · Drei geführte Griffe</strong></summary>
 <p class=hint>Werkzeug hinlegen, „zeigen“: lila Kreis = Clankis Greifpunkt. Arm festhalten, „Arm locker“, Greifer so
 hinführen, wie er das Werkzeug dort greifen soll, „Greifen“. Dreimal, jedes Mal woanders hingelegt.</p>
@@ -1632,7 +1659,8 @@ function show(s) {{
 for (const b of document.querySelectorAll("[data-a]")) b.addEventListener("click", () => post(b.dataset.a));
 bild.addEventListener("click", e => {{
   const r = bild.getBoundingClientRect();
-  post("klick", {{x: (e.clientX - r.left) * bild.naturalWidth / r.width, y: (e.clientY - r.top) * bild.naturalHeight / r.height}});
+  post("klick", {{x: (e.clientX - r.left) * bild.naturalWidth / r.width, y: (e.clientY - r.top) * bild.naturalHeight / r.height,
+    modus: document.querySelector("[name=modus]:checked").value}});
 }});
 setInterval(() => {{
   const next = new Image();

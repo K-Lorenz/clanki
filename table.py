@@ -244,9 +244,10 @@ def teach(images, names):
     save_refs(items)
 
 
-def save_grasps(items, embed=None):
+def save_grasps(items, embed=None, replace=False):
     """[(frame, kontur, name, (x, y), gut)] -> Merkmal der Bildstelle an GRASPS anhängen. gut = angeklickt oder
-    gelungener Griff; schlecht = Fehlgriff (wird künftig gemieden). -> Anzahl guter Greifstellen je Name."""
+    gelungener Griff; schlecht = Fehlgriff (wird künftig gemieden). replace: bisherige Stellen dieser Werkzeuge
+    verwerfen (neu angeklickt). -> Anzahl guter Greifstellen je Name."""
     embed = embed or Embedder()
     feats, names, oks = [], [], []
     for frame, contour, name, (x, y), ok in items:
@@ -261,8 +262,9 @@ def save_grasps(items, embed=None):
     feats, names, oks = np.array(feats, np.float32), np.array(names), np.array(oks)
     if os.path.exists(GRASPS):
         old = np.load(GRASPS)
-        feats, names = np.concatenate([old["feats"], feats]), np.concatenate([old["names"], names])
-        oks = np.concatenate([old["ok"], oks])
+        keep = ~np.isin(old["names"], names) if replace else np.ones(len(old["names"]), bool)
+        feats, names = np.concatenate([old["feats"][keep], feats]), np.concatenate([old["names"][keep], names])
+        oks = np.concatenate([old["ok"][keep], oks])
     keep = _newest(names, MAX_REFS)
     np.savez(GRASPS, feats=feats[keep], names=names[keep], ok=oks[keep])
     names, oks = names[keep], oks[keep]
