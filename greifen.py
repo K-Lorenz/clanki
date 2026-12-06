@@ -227,7 +227,7 @@ def ablageplatz(punkte, belegt, rng):
     return None
 
 
-STOSS_HOEHE = 8.0      # Kalibrierknopf: mm über dem Tisch drückt der geschlossene Greifer gegen das Werkzeug
+STOSS_HOEHE = 2.0      # Kalibrierknopf: mm über dem Tisch drückt der geschlossene Greifer gegen das Werkzeug (8 war zu hoch, 06.12.)
 STOSS_VOM_ENDE = 20.0  # Kalibrierknopf: mm vor dem Werkzeugende ansetzen (am Ende rutscht er ab)
 STOSS_ANLAUF = 25.0    # Kalibrierknopf: mm neben dem Werkzeug absenken, dann von dort schieben
 STOSS_MAX = 40.0       # Kalibrierknopf: mm Schubweg je Stoß
