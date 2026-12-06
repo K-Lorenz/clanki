@@ -229,6 +229,8 @@ class RealRobot:
         if self.vision_mode != "auto":
             return self.vision_mode == "on"
         brain = self.vision_brain
+        if time.monotonic() < getattr(self, "hand_einmessen_bis", 0.0):
+            return True  # Seite Greifen: Hand einmessen
         return self.front_calibrating or (brain is not None and (
             (brain.state in VISION_MISSIONS and brain.state != "ALIGN")
             or (brain.state == "RELEASE" and brain.goal == "bring")))
@@ -760,11 +762,12 @@ class RealRobot:
         """Hat das Greifen geklappt? Greifer nicht ganz zu (roarm.holding). Ohne echten Arm: ja."""
         return True if not self.arm_dev else self._grip_ok
 
-    def hand_target(self, *, measured=False):
+    def hand_target(self, *, measured=False, roh=False):
         """Hingehaltene Hand -> Übergabepunkt (x, y, z) in mm im Arm-System, oder None.
         Waagerecht: nächster LiDAR-Punkt am Körper in Richtung der Hand (Kamera) bzw. der Person - liegt er
         deutlich vor dem Körper, ist es die Hand (genauer als die Kamera allein). Sonst Körper minus HAND_AHEAD.
         Höhe: aus dem Kamerabild der Hand (der LiDAR sieht nur eine Ebene), ohne Hand im Bild HAND_Z_DEFAULT.
+        Danach die Korrektur aus der Hand-Einmessung (Seite Greifen; roh=True: ohne, zum Einmessen).
         Ergebnis in die Reichweite des Arms geklemmt."""
         seen = self._gesture_hand if measured else self._hand
         cam = seen if seen and 0 <= time.monotonic() - seen[2] <= HAND_STALE else None
@@ -794,6 +797,9 @@ class RealRobot:
         yaw = math.radians(CAM_YAW) + bearing
         x = CAM_IN_ARM[0] + d * math.cos(yaw)
         y = CAM_IN_ARM[1] + d * math.sin(yaw)
+        if not roh and getattr(self, "greifen", None) is not None:
+            dx, dy, dz = self.greifen.hand_versatz()[0]
+            x, y, cz = x + dx / 1000, y + dy / 1000, cz + dz / 1000
         if measured:
             point = (1000 * x, 1000 * y, 1000 * cz)  # ungeklemmte Hand, ohne Übergabe-Versatz
             return point if all(math.isfinite(v) for v in point) else None
@@ -1590,6 +1596,7 @@ def greifen_status(robot):
             "werkzeuge": sorted({d["name"] for d in robot.table_dets if d["name"] in TOOLS}),
             "test": GREIFEN["test"], "bilder": [label for label, _ in GREIFEN["bilder"]],
             "sperrzonen": len(e.sperrzonen), "sperr_entwurf": len(GREIFEN["sperr_entwurf"]),
+            "hand": len(e.hand), "hand_versatz": e.hand_versatz()[0],
             "arm": robot.arm, "haelt": robot.holding, "manuell": getattr(robot, "manual_grip", False),
             "backe": (getattr(robot.arm_dev, "last_fb", None) or {}).get("t") if robot.arm_dev else None}
 
@@ -1701,6 +1708,20 @@ def greifen_aktion(robot, brain, action, data):
         _speichern(robot, e)
         return (f"Sperrzone {len(e.sperrzonen)} gespeichert (bis {max(q[2] for q in e.sperrzonen[-1]):.0f} mm hoch, "
                 f"{greifen.SPERR_ABSTAND:.0f} mm Abstand rundum). Gilt sofort.")
+    if action == "hand_merken":
+        robot.hand_einmessen_bis = time.monotonic() + 120
+        ende = time.monotonic() + 4
+        while (schaetzung := robot.hand_target(measured=True, roh=True)) is None and time.monotonic() < ende:
+            time.sleep(0.2)
+        if schaetzung is None:
+            return "Keine Hand gesehen. Person vor die Vorderkamera, Hand ruhig hinhalten, Arm aus dem Bild, nochmal."
+        GREIFEN["hand_schaetzung"] = [round(v, 1) for v in schaetzung]
+        return (f"Hand gemerkt (Schätzung x {schaetzung[0]:.0f} / y {schaetzung[1]:.0f} / z {schaetzung[2]:.0f} mm). "
+                f"Hand ruhig lassen; Arm festhalten, „Arm locker“, Greifer an die Handfläche, „Hand übernehmen“.")
+    if action == "hand_weg":
+        e.hand = []
+        _speichern(robot, e)
+        return "Hand-Einmessung gelöscht: Clanki schätzt die Hand wieder ohne Korrektur."
     if action == "greifpunkte_weg":
         import table
         name = data.get("name")
@@ -1755,6 +1776,20 @@ def greifen_aktion(robot, brain, action, data):
             worst = max(e.fehler)
             return (f"Punkt {len(e.punkte)} gespeichert. Größter Restfehler {worst:.1f} mm"
                     + (" – rote Punkte löschen und neu messen." if worst > greifen.GUT_MM else "."))
+        if action == "hand_uebernehmen":
+            if not GREIFEN.get("hand_schaetzung"):
+                return "Erst „Hand merken“ (Arm aus dem Bild), dann den Greifer an die Hand führen."
+            p = arm.position()
+            if p is None:
+                return "Arm antwortet nicht."
+            e.hand.append([*GREIFEN["hand_schaetzung"], *(round(v, 1) for v in p)])
+            GREIFEN["hand_schaetzung"] = None
+            _speichern(robot, e)
+            hv, streuung = robot.greifen.hand_versatz()
+            d = [p[i] - e.hand[-1][i] for i in range(3)]
+            return (f"Hand {len(e.hand)} übernommen (Schätzung lag x {d[0]:+.0f} / y {d[1]:+.0f} / z {d[2]:+.0f} mm "
+                    f"daneben). Korrektur jetzt x {hv[0]:+.0f} / y {hv[1]:+.0f} / z {hv[2]:+.0f} mm, Streuung "
+                    f"{streuung:.0f} mm. 3–5 verschiedene Handpositionen sind gut.")
         if action == "sperr_punkt":
             p = arm.position()
             if p is None:
@@ -2005,6 +2040,13 @@ Ein neuer Griff an fast derselben Stelle und Lage ersetzt den alten.</p>
 <div class=actions><select id=werkzeug>{tools}</select><button class=secondary data-a=zeigen>zeigen</button>
 <button data-a=locker>Arm locker</button><button data-a=greifen>Greifen</button></div>
 <div class=actions><button class="secondary outline" data-a=griffe_weg>Griffe und Versatz verwerfen</button></div></details>
+<details open><summary><strong>Hand einmessen (Übergabe)</strong></summary>
+<p class=hint>Eine Person hält die Hand ruhig vor Clanki hin, Arm in Ruhepose: „Hand merken“. Dann Arm festhalten,
+„Arm locker“, Greifer an die Handfläche führen, „Hand übernehmen“. 3–5 verschiedene Handpositionen (links, rechts,
+näher, weiter, höher). Clanki rechnet die mittlere Abweichung künftig auf jede erkannte Hand drauf.</p>
+<div class=actions><button data-a=hand_merken>Hand merken</button><button data-a=locker>Arm locker</button>
+<button data-a=hand_uebernehmen>Hand übernehmen</button><button class=secondary data-a=fest>Arm fest</button></div>
+<div class=actions><button class="secondary outline" data-a=hand_weg>Hand-Einmessung löschen</button></div></details>
 <details open><summary><strong>Sperrzonen</strong></summary>
 <p class=hint>Arm festhalten, „Arm locker“, Greifer an die äußeren Ecken/Kanten des Hindernisses führen (an der
 höchsten Stelle mindestens einmal), je „Sperrpunkt übernehmen“, dann „Sperrzone speichern“. Die Zone reicht vom Tisch
@@ -2028,7 +2070,7 @@ function show(s) {{
   const p = s.punkte.map((f, i) => `${{i + 1}}: ${{f === null ? "–" : f + " mm"}}`).join(" · ");
   info.textContent = `${{s.fertig ? "Eingemessen" : "Nicht eingemessen"}} · Punkte ${{p || "keine"}} · Versatz quer ` +
     `${{s.versatz[0]}} / entlang ${{s.versatz[1]}} / Höhe ${{s.versatz[2]}} mm (Mittel) · Kalibriergriffe ${{s.griffe}}/5` +
-    ` · Sperrzonen ${{s.sperrzonen}}` + (s.sperr_entwurf ? ` (+${{s.sperr_entwurf}} Punkte angefangen)` : "") +
+    ` · Sperrzonen ${{s.sperrzonen}} · Hand ${{s.hand}}× (${{s.hand_versatz.join(" / ")}} mm)` + (s.sperr_entwurf ? ` (+${{s.sperr_entwurf}} Punkte angefangen)` : "") +
     (s.locker ? " · Motoren LOCKER" : "") + (s.laeuft ? " · Arm fährt" : "") +
     (s.werkzeuge.length ? " · erkannt: " + s.werkzeuge.join(", ") : "");
   testwerte.hidden = !s.test;

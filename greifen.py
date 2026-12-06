@@ -94,6 +94,7 @@ class Einmessung:
         # alte Griffe ohne Winkel zählen als radial gelegt (0°)
         self.griffe = [list(map(float, g)) + [0.0] * (6 - len(g)) for g in daten.get("griffe", [])]
         self.sperrzonen = [[list(map(float, p)) for p in z] for z in daten.get("sperrzonen", [])]  # [[x, y, z], ...]
+        self.hand = [list(map(float, p)) for p in daten.get("hand", [])]  # [[geschätzt x, y, z, wirklich x, y, z]] mm
         self.H, self.ebene, self.fehler = passen(self.punkte)
 
     @classmethod
@@ -105,7 +106,17 @@ class Einmessung:
         return self.H is not None
 
     def daten(self):
-        return {"punkte": self.punkte, "griffe": self.griffe, "versatz": self.versatz, "sperrzonen": self.sperrzonen}
+        return {"punkte": self.punkte, "griffe": self.griffe, "versatz": self.versatz, "sperrzonen": self.sperrzonen,
+                "hand": self.hand}
+
+    def hand_versatz(self):
+        """Korrektur der geschätzten Handposition (Vorderkamera + LiDAR) aus der Hand-Einmessung:
+        ([dx, dy, dz] mm, Streuung mm). Ohne Einmessung keine Korrektur."""
+        if not self.hand:
+            return [0.0, 0.0, 0.0], 0.0
+        d = np.array([p[3:6] for p in self.hand]) - np.array([p[0:3] for p in self.hand])
+        mittel = d.mean(0)
+        return [round(float(v), 1) for v in mittel], float(np.linalg.norm(d - mittel, axis=1).max())
 
     def H_m(self):
         """Pixel -> Arm in Metern (für vision.to_table)."""
@@ -386,6 +397,10 @@ def selftest():
     assert gesperrt(klotz, (400, 100, 0), start=(200, 100, 0)) is None   # darüber hinweg
     assert gesperrt(klotz, (200, -100, 10), start=(300, 100, -60)) is None  # steht drin: heraus erlaubt
     assert gesperrt(klotz, (310, 100, -70), start=(300, 100, -60)) == 0     # ... aber nicht zu einem Ziel drin
+    hand = Einmessung({"hand": [[300, 0, 100, 320, 10, 90], [350, 50, 120, 372, 58, 112]]})
+    hv, st = hand.hand_versatz()
+    assert hv == [21.0, 9.0, -9.0] and st < 2, (hv, st)
+    assert Einmessung().hand_versatz() == ([0.0, 0.0, 0.0], 0.0)
     import cv2
     bild = np.full((720, 1280, 3), 225, np.uint8)
     for pu, pv in [(400, 100), (900, 620), (640, 360)]:
