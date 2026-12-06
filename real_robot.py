@@ -104,6 +104,26 @@ GRASPLOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "grasplog") 
 SLAM_HZ = 4.0       # Karten-Updates je Sekunde (jeder Scan = ~10/s fraß ein Viertel der CPU)
 DRIVE_V_MAX = 0.3   # m/s: Höchsttempo der echten Fahrbasis (Ablaufsteuerung plant mit bis zu 0,8)
 DRIVE_W_MAX = 1.0   # rad/s
+BILD_RUHIG = 2.0     # Kalibrierknopf: mittlere Graustufen-Änderung zwischen zwei Bildern, ab der der Tisch als ruhig gilt
+BILD_RUHIG_MAX = 3.0  # s höchstens auf ein ruhiges Bild warten
+
+
+def ruhiges_bild(grab):
+    """Neuestes Tischbild, sobald sich nichts mehr bewegt (Arm fährt aus dem Bild, geschobenes Werkzeug rutscht nach):
+    zwei Bilder im Abstand von 0,25 s, die sich kaum unterscheiden. Spätestens nach BILD_RUHIG_MAX das neueste."""
+    import cv2
+    klein = lambda f: cv2.resize(cv2.cvtColor(f, cv2.COLOR_BGR2GRAY), (160, 90), interpolation=cv2.INTER_AREA)
+    ende = time.monotonic() + BILD_RUHIG_MAX
+    frame = grab()
+    while time.monotonic() < ende:
+        time.sleep(0.25)
+        neu = grab()
+        if float(cv2.absdiff(klein(frame), klein(neu)).mean()) < BILD_RUHIG:
+            return neu
+        frame = neu
+    return frame
+
+
 def load_table_height():
     """Tiefste Stelle der eingemessenen Tischfläche (greifen.py) als Untergrenze an den Arm-Treiber geben."""
     import greifen
@@ -375,7 +395,7 @@ class RealRobot:
             self.table_active = True
         try:
             v, grab = self.table_source()
-            frame = grab()
+            frame = ruhiges_bild(grab)
             if generation != self._vision_generation:
                 return None
             p = self.arm_dev.pos if self.arm_dev else None
@@ -1094,6 +1114,7 @@ class RealRobot:
             finally:
                 with greifen.LOCK:
                     self._arm_jobs -= 1
+                    self._tools_cache = None  # der Arm hat ggf. etwas bewegt: nächste Abfrage erkennt frisch
         try:
             threading.Thread(target=run, daemon=True).start()
         except RuntimeError as exc:
