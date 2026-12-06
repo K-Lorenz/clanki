@@ -16,6 +16,7 @@ GRASPS = os.path.join(HERE, "models/grasp-refs.npz")  # angelernte Greifpunkte: 
 BG_MEDIAN = 21      # Median-Fenster auf 1/4-Bild (~84 px im Original), größer als das breiteste Werkzeug
 DARK_DIFF = 40      # so viel dunkler als der Tisch zählt als Werkzeug
 SAT_MIN = 90        # so farbig zählt als Werkzeug (rote Griffe)
+CLOSE_PX = 21       # Kalibrierknopf: Lücken bis zu dieser Größe (px) im Werkzeug schließen; Werkzeuge mit mehr Abstand bleiben getrennt
 MIN_AREA = 0.002    # Anteil der Bildfläche
 MAX_AREA = 0.15     # größer = Arm, Ärmel, Tischkante → ignorieren
 MIN_SIM = 0.45      # darunter: "unknown"
@@ -70,7 +71,8 @@ def segment(frame, roi=None, border=False):
         mask &= zone
     elif (zone := find_zone(frame)) is not None:
         mask &= zone
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    # Glanzlichter auf dem Griff sind weder dunkel noch farbig: ohne großes Schließen fraßen sie Kerben in die Kontur
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (CLOSE_PX, CLOSE_PX)))
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     H, W = mask.shape
