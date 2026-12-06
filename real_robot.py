@@ -1796,7 +1796,7 @@ def greifen_aktion(robot, brain, action, data):
             threading.Thread(target=fahren, daemon=True).start()
             return "Fahre die Punkte an …"
         if action == "test":
-            from brain import PICK_TRIES, PUSH_MIN_GAIN, PUSH_TRIES
+            from brain import PICK_TRIES, PUSH_TRIES
             name = data.get("name")
             if not e.fertig:
                 return "Erst einmessen."
@@ -1826,7 +1826,7 @@ def greifen_aktion(robot, brain, action, data):
                     f.write(jpeg)
 
             def drehen():
-                """Zu schräg: wie im Auftrag drehen (höchstens PUSH_TRIES Stöße, Abbruch ohne Fortschritt)."""
+                """Zu schräg: wie im Auftrag drehen (bis PUSH_TRIES Stöße, jeder aus der neu erkannten Lage)."""
                 for k in range(PUSH_TRIES):
                     if robot.grasp_problem(name) != "skew":
                         return True
@@ -1840,8 +1840,8 @@ def greifen_aktion(robot, brain, action, data):
                     nachher = robot.skew_deg(name)
                     test["drehungen"].append([round(vorher or 0), None if nachher is None else round(nachher)])
                     bild(f"gedreht ({k + 1}): {vorher:.0f}° → " + ("?" if nachher is None else f"{nachher:.0f}°"))
-                    if nachher is None or vorher - nachher < PUSH_MIN_GAIN:
-                        break
+                    if nachher is None:
+                        break  # Werkzeug nicht mehr erkannt
                 return robot.grasp_problem(name) != "skew"
 
             def run():
