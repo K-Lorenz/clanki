@@ -1637,6 +1637,18 @@ def greifen_aktion(robot, brain, action, data):
         _speichern(robot, e)
         return f"Kamera neu eingemessen ({len(neu)} Punkte, bis {weg:.0f} px verschoben, Restfehler bis " \
                f"{max(robot.greifen.fehler):.1f} mm)."
+    if action == "leer":
+        import table
+        if robot.arm not in ("home", "unparked") or robot.busy():
+            return "Erst Arm in Ruhepose (Knopf Ruhepose) und warten, bis er steht."
+        bilder = []
+        for _ in range(5):
+            bilder.append(robot.table_raw_frame().copy())
+            time.sleep(0.3)
+        table.leeren_tisch_merken(bilder)
+        robot._tools_cache, robot.table_dets = None, []
+        return ("Leerer Tisch gemerkt. Ab jetzt zählt als Werkzeug nur, was sich davon unterscheidet. Nach Licht- oder "
+                "Kamera-Änderung neu merken.")
     if action == "greifpunkte_weg":
         import table
         name = data.get("name")
@@ -1912,6 +1924,10 @@ anklicken. Rote Punkte (Restfehler über 5 mm) neu messen.</p>
 <button class=secondary data-a=fest>Arm fest</button></div>
 <div class=actions><button class="secondary outline" data-a=punkt_weg>Letzten Punkt löschen</button>
 <button class="secondary outline" data-a=punkte_neu>Alle Punkte löschen</button></div></details>
+<details open><summary><strong>Leerer Tisch</strong></summary>
+<p class=hint>Alle Werkzeuge vom Tisch, Arm in Ruhepose, dann merken. Die Erkennung vergleicht danach mit diesem Bild:
+Maserung und der Schatten des ruhenden Arms zählen nicht mehr. Nach Licht- oder Kamera-Änderung neu merken.</p>
+<div class=actions><button class=secondary data-a=leer>Leeren Tisch merken</button></div></details>
 <details open><summary><strong>Greifpunkt festlegen</strong></summary>
 <p class=hint>Werkzeug wählen, „zeigen“, oben „Greifpunkt“ wählen und im Bild auf die Stelle klicken, an der gegriffen
 werden soll (z. B. Ratsche: am Griff). Jeder Klick kommt dazu: das Werkzeug auch mal gewendet/andersherum hinlegen,

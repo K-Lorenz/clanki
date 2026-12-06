@@ -10,7 +10,11 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REFS = os.path.join(HERE, "models/tool-refs.npz")
-GRASPS = os.path.join(HERE, "models/grasp-refs.npz")  # angelernte Greifpunkte: DINOv2-Merkmal der Bildstelle
+GRASPS = os.path.join(HERE, "models/grasp-refs.npz")
+LEER = os.path.join(HERE, "models/tisch-leer.png")  # Referenzbild des leeren Tischs (Seite Greifen: „Leeren Tisch merken“)
+LEER_DIFF = 40      # Kalibrierknopf: so viel (Graustufen, stärkster Farbkanal) anders als der leere Tisch = Teil
+STARK_DUNKEL = 90   # Kalibrierknopf: so viel dunkler als der Tisch ist der Griff (Schatten/Maserung sind schwächer)
+KERN_PX = 80        # Kalibrierknopf: so viele stark dunkle oder farbige Pixel braucht ein Teil, sonst ist es ein Schatten  # angelernte Greifpunkte: DINOv2-Merkmal der Bildstelle
 
 # Kalibrierknöpfe
 BG_MEDIAN = 21      # Median-Fenster auf 1/4-Bild (~84 px im Original), größer als das breiteste Werkzeug
@@ -54,17 +58,45 @@ def find_zone(frame):
     return zone
 
 
+_leer = {"mtime": None, "bild": None}
+
+
+def leerer_tisch():
+    """Referenzbild des leeren Tischs oder None (neu geladen, wenn die Datei sich ändert)."""
+    try:
+        mtime = os.path.getmtime(LEER)
+    except OSError:
+        return None
+    if mtime != _leer["mtime"]:
+        _leer.update(mtime=mtime, bild=cv2.imread(LEER))
+    return _leer["bild"]
+
+
+def leeren_tisch_merken(frames):
+    """Mehrere Bilder des leeren Tischs (Arm in Ruhepose) -> Median als Referenz speichern."""
+    cv2.imwrite(LEER, np.median(np.stack(frames), axis=0).astype(np.uint8))
+
+
 def segment(frame, roi=None, border=False):
     """-> Liste von Konturen (je Werkzeug eine). roi = Polygon in Pixeln (Tischzone); ohne roi wird die helle
-    Ablagefläche selbst gesucht, damit Boden und Umgebung neben der Fläche nicht als Werkzeug zählen."""
+    Ablagefläche selbst gesucht, damit Boden und Umgebung neben der Fläche nicht als Werkzeug zählen.
+    Mit Referenzbild des leeren Tischs: was sich davon unterscheidet (Maserung und Schatten des ruhenden Arms sind
+    darin enthalten); sonst: was deutlich dunkler als der Tisch drumherum oder farbig ist. In beiden Fällen braucht
+    ein Teil einen stark dunklen oder farbigen Kern (Griff), sonst ist es ein Schatten."""
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
     # Tisch-Helligkeit je Stelle: Median über eine Umgebung größer als ein Werkzeug (auf 1/4 Größe, schnell).
     # Median statt Maximum: Glanzlichter und Helligkeitsverläufe auf matten Platten stören sonst.
     small = cv2.resize(gray, None, fx=0.25, fy=0.25, interpolation=cv2.INTER_AREA)
     bg = cv2.resize(cv2.medianBlur(small, BG_MEDIAN), (gray.shape[1], gray.shape[0]))
-    dark = cv2.subtract(bg, gray) > DARK_DIFF
+    dunkel = cv2.subtract(bg, gray)
     sat = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)[..., 1] > SAT_MIN
-    mask = ((dark | sat) * 255).astype(np.uint8)
+    stark = ((dunkel > STARK_DUNKEL) | sat).astype(np.uint8)
+    leer = leerer_tisch()
+    if leer is not None and leer.shape == frame.shape:
+        diff = cv2.absdiff(cv2.GaussianBlur(frame, (5, 5), 0), cv2.GaussianBlur(leer, (5, 5), 0)).max(axis=2)
+        mask = ((diff > LEER_DIFF) * 255).astype(np.uint8)
+    else:
+        mask = (((dunkel > DARK_DIFF) | sat) * 255).astype(np.uint8)
     zone = None
     if roi is not None:
         zone = np.zeros_like(mask)
@@ -87,11 +119,11 @@ def segment(frame, roi=None, border=False):
         x, y, w, h = cv2.boundingRect(c)
         if not (x > 2 and y > 2 and x + w < W - 2 and y + h < H - 2):
             return False
-        if kern is None:
-            return True
         one = np.zeros_like(mask)
         cv2.drawContours(one, [c], -1, 255, -1)
-        return cv2.countNonZero(one & kern) >= KERN_ANTEIL * cv2.countNonZero(one)
+        if cv2.countNonZero(stark & (one > 0)) < KERN_PX:
+            return False  # kein dunkler/farbiger Kern: Schatten, Maserung
+        return kern is None or cv2.countNonZero(one & kern) >= KERN_ANTEIL * cv2.countNonZero(one)
 
     return [c for c in contours if MIN_AREA * area < cv2.contourArea(c) < MAX_AREA * area and (border or inside(c))]
 
