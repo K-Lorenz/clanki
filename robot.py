@@ -53,6 +53,8 @@ class Robot(Protocol):
     def follow_ambiguous(self) -> bool: ...  # aktueller Treffer lässt sich nicht eindeutig zuordnen
     def tools(self, max_age: float = 0) -> dict[str, tuple[float, float]]: ...  # Tischkamera: name -> (x, y) in Arm-Koordinaten; max_age: so alt (s) darf ein gemerktes Ergebnis sein
     def grasp_problem(self, name: str) -> str | None: ...  # "skew" (zu schräg), "wide" (zu breit) oder None
+    def skew_deg(self, name: str) -> float | None: ...  # Winkel zur Armrichtung am Greifpunkt, 0..90°
+    def arm_push(self, name: str) -> bool: ...  # zu schräges Werkzeug Richtung Armrichtung drehen; False: kein Plan
     def set_arm_light(self, enabled: bool) -> None: ...
     def arm_light_state(self) -> dict[str, bool | None]: ...  # verfügbar und zuletzt gesendeter Schaltzustand
     def arm_pick(self, name: str, x: float, y: float) -> bool | None: ...  # False: Arm belegt / nicht eingemessen
@@ -99,6 +101,7 @@ class FakeRobot:
         self._released_to_recipient = False
         self.obstacles = [(4.0, 2.5, 0.4)]  # (x, y, radius)
         self.reset_tools()
+        self.push_effect = 1.0  # Anteil der geplanten Drehung, der beim Schieben wirklich ankommt (Test: 0 = rutscht)
         self.arm = "home"  # home | holding | handover
         self.holding = None
         self._busy_until = 0.0
@@ -169,6 +172,26 @@ class FakeRobot:
 
     def tools(self, max_age=0):
         return dict(self.on_table)
+
+    def skew_deg(self, name):
+        import greifen
+        if self.camera_table or name not in self.on_table or name not in self._tool_shapes:
+            return None
+        return greifen.schraeg_deg(*self.on_table[name], self._tool_shapes[name][0])
+
+    def arm_push(self, name):
+        """Simulation: dreht das Werkzeug wie geplant (STOSS_ZIEL Grad Restschräglage)."""
+        import greifen
+        if self.camera_table or self.busy() or self.arm != "home" or name not in self._tool_shapes:
+            return False
+        angle, length, width = self._tool_shapes[name]
+        plan = greifen.stoss_plan((self.on_table[name][0] * 1000, self.on_table[name][1] * 1000), angle,
+                                  (-length * 500, length * 500))
+        if plan is None:
+            return False
+        self._tool_shapes[name] = ((angle + math.radians(plan[2]) * self.push_effect) % math.pi, length, width)
+        self._hold(2.0)
+        return True
 
     def grasp_problem(self, name):
         import greifen

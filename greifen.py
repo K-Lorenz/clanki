@@ -115,10 +115,14 @@ class Einmessung:
 
     def ziel(self, x, y):
         """Greifpunkt (mm, Arm) -> Greifbefehl (x, y, z) mm mit Versatz quer/entlang zur Armrichtung + Höhe."""
+        return self.befehl(x, y, self.versatz[2])
+
+    def befehl(self, x, y, hoehe):
+        """Greifermitte soll bei (x, y) in hoehe mm über dem Tisch stehen -> Armbefehl (Versatz quer/entlang)."""
         entlang, quer = radial(x, y)
-        dq, de, h = self.versatz
+        dq, de, _ = self.versatz
         gx, gy = np.array([x, y]) + de * entlang + dq * quer
-        return float(gx), float(gy), self.tisch_z(x, y) + h
+        return float(gx), float(gy), self.tisch_z(x, y) + hoehe
 
     def versatz_aus(self, griffe):
         """[(roh (x, y, z), geführt (x, y, z))] -> ([quer, entlang, hoehe], Streuung mm). Je Griff die Abweichung
@@ -203,6 +207,34 @@ def ablageplatz(punkte, belegt, rng):
     return None
 
 
+STOSS_HOEHE = 8.0      # Kalibrierknopf: mm über dem Tisch drückt der geschlossene Greifer gegen das Werkzeug
+STOSS_VOM_ENDE = 20.0  # Kalibrierknopf: mm vor dem Werkzeugende ansetzen (am Ende rutscht er ab)
+STOSS_ANLAUF = 25.0    # Kalibrierknopf: mm neben dem Werkzeug absenken, dann von dort schieben
+STOSS_MAX = 40.0       # Kalibrierknopf: mm Schubweg je Stoß
+STOSS_ZIEL = MAX_SCHRAEG - 10.0  # so schräg darf es nach dem Stoß noch sein (10° Reserve unter der Greifgrenze)
+
+
+def stoss_plan(greifpunkt, achse, enden):
+    """Werkzeug um den Greifpunkt Richtung Armrichtung drehen: am weiter entfernten Ende seitlich schieben.
+    greifpunkt (x, y) mm, achse rad (ohne Richtung), enden = Abstände der beiden Werkzeugenden vom Greifpunkt
+    entlang der Achse (negativ/positiv). -> (start (x, y), ende (x, y), drehung_grad) oder None, wenn nicht nötig."""
+    g = np.array(greifpunkt, float)
+    fehler = math.remainder(achse - math.atan2(g[1], g[0]), math.pi)  # Abweichung von der Armrichtung, ±90°
+    if abs(math.degrees(fehler)) <= MAX_SCHRAEG:
+        return None
+    drehung = -(fehler - math.copysign(math.radians(STOSS_ZIEL), fehler))  # nur so weit wie nötig
+    t = max(enden, key=abs)  # weiter entferntes Ende: größte Wirkung je mm Schub
+    u = np.array([math.cos(achse), math.sin(achse)]) * math.copysign(1, t)
+    d = abs(t) - STOSS_VOM_ENDE
+    if d <= 0:
+        return None
+    n = np.array([-u[1], u[0]]) * math.copysign(1, drehung)  # Bewegungsrichtung der Ansatzstelle
+    ansatz = g + d * u
+    weg = min(abs(d * drehung), STOSS_MAX)
+    start, ende = ansatz - STOSS_ANLAUF * n, ansatz + weg * n
+    return tuple(map(float, start)), tuple(map(float, ende)), math.degrees(drehung)
+
+
 def schraeg_deg(x, y, achse):
     """Winkel zwischen Werkzeugachse (rad, Arm-System, ohne Richtung) und Armrichtung am Greifpunkt, 0..90°."""
     return abs(math.degrees(math.remainder(achse - math.atan2(y, x), math.pi)))
@@ -251,6 +283,16 @@ def selftest():
         assert 60 + ABLAGE_RAND <= x <= 360 - ABLAGE_RAND and abs(y) <= 180 - ABLAGE_RAND, (x, y)
         assert 150 <= math.hypot(x, y) <= 380 and math.dist((x, y), belegt[0]) >= ABLAGE_ABSTAND
     assert ablageplatz(alt, [(x, y) for x in range(0, 400, 20) for y in range(-200, 200, 20)], rng) is None
+    # Stoß: Werkzeug bei (250, 0) quer (90°) zur Armrichtung, Enden 60/-100 mm -> am -100-Ende ansetzen
+    assert stoss_plan((250, 0), math.radians(10), (-80, 80)) is None  # fast radial: nichts tun
+    start, ende, drehung = stoss_plan((250, 0), math.radians(90), (60, -100))
+    assert abs(abs(drehung) - (90 - STOSS_ZIEL)) < 1e-6
+    assert abs(start[0] - 250) > 0 and abs(ende[1] - -80) < 1e-6, (start, ende)  # Ansatz 80 mm vom Greifpunkt auf der Achse
+    assert abs(math.dist(start, ende) - (STOSS_ANLAUF + min(80 * math.radians(abs(drehung)), STOSS_MAX))) < 1e-6
+    # Drehrichtung: Ansatzstelle bewegt sich so, dass die Achse zur Armrichtung (x) hin dreht
+    winkel_vorher = math.atan2(-80, 0)
+    nach = (ende[0] - 250, ende[1])
+    assert abs(math.remainder(math.atan2(nach[1], nach[0]), math.pi)) < abs(math.remainder(winkel_vorher, math.pi))
     import cv2
     bild = np.full((720, 1280, 3), 225, np.uint8)
     for pu, pv in [(400, 100), (900, 620), (640, 360)]:

@@ -69,6 +69,8 @@ LINES = {  # Clänki ist immer den Tränen nahe (Stimme "Clänki weinerlich")
                "Es rutscht mir immer weg... ich bin so ungeschickt... kannst du es anders hinlegen?"],
 }
 PICK_TRIES = 3  # Greifversuche, bevor er aufgibt
+PUSH_TRIES = 3  # Kalibrierknopf: so oft ein zu schräges Werkzeug drehen
+PUSH_MIN_GAIN = 5.0  # Kalibrierknopf: Grad Verbesserung je Stoß, sonst aufgeben und ums Geradelegen bitten
 DROP_TRIES = 2  # so oft nach einem Herunterfallen neu greifen
 RELEASE_DELAY = 1.0  # s nach dem Ankommen an der Hand, bevor auf "danke" losgelassen wird (zugreifen lassen)
 # Kommt er nicht näher (keine Fahrbasis, Räder blockiert, eingeklemmt): Person bitten herzukommen
@@ -137,6 +139,8 @@ class Brain(DirectCommands):
         self._searched_for_person = False
         self._stop_pending = None
         self.grip_pending = False
+        self.tries = self.pushes = 0
+        self._last_skew = None
         self._offer_id = object()
         self.operator_status = ""
         self._stop_generation = 0
@@ -1018,6 +1022,13 @@ class Brain(DirectCommands):
             self._to("IDLE")
             return
         if problem := r.grasp_problem(name):
+            if problem == "skew" and self.pushes < PUSH_TRIES:
+                skew = r.skew_deg(name)
+                besser = self._last_skew is None or skew is None or self._last_skew - skew >= PUSH_MIN_GAIN
+                if besser and r.arm_push(name):
+                    self.pushes, self._last_skew = self.pushes + 1, skew
+                    self._mechanism_face = "picking"
+                    return  # nach dem Stoß (Arm wieder in Ruhe) neu erkennen und prüfen
             self._say(problem, t=tool, T=tool[0].upper() + tool[1:])
             self._to("IDLE")
             return
@@ -1163,7 +1174,8 @@ class Brain(DirectCommands):
         if state == "DRIVE":
             self.best, self.stuck, self.waiting = math.inf, 0.0, False
         if state == "PICK" and previous != "WAIT_RECIPIENT":
-            self.tries = 0
+            self.tries = self.pushes = 0
+            self._last_skew = None
         if state == "HANDOVER":
             self._offer_id = object()  # Ein verspäteter Sprachbefehl gehört nur zum ursprünglichen Angebot.
             self.offered, self.release_wanted, self.offer_started = None, False, False

@@ -66,11 +66,15 @@ SPEED_APPROACH = 1.0  # von der Ruhepose über das Werkzeug fahren, ohne nach un
 SPEED_DOWN = 0.4   # aufs Werkzeug absenken (schneller schoss er unten übers Ziel hinaus auf den Tisch)
 SPEED_LIFT = 0.12  # die ersten LIFT_MM mit Werkzeug: vorsichtig losreißen (schnell war zu ruppig, 05.12.)
 SPEED_CARRY = 1.5  # mit Werkzeug weiter
+SPEED_PUSH = 0.3   # Werkzeug auf dem Tisch schieben (zum Drehen): langsam, damit es nicht wegspringt
 SPEED_HAND = 0.6   # zur Hand und ihr nach: unter 1, damit die Firmware weich beschleunigt/bremst (Konrad 06.12.)
 LIFT_MM = 40.0
 MOVE_TIMEOUT = 8.0  # s
 SETTLE = 0.2       # s unten zur Ruhe kommen, bevor der Greifer schließt
 GRIP_WAIT = 2.5    # s höchstens fürs Zugreifen/Öffnen; fertig, sobald der Greifer stillsteht
+GENAU_MM = 3.0     # Kalibrierknopf: so nah muss die gemeldete Position am Ziel sein, sonst nachkorrigieren
+KORREKTUR_MAX = 60.0  # mm: größere Abweichung ist ein Messfehler, nicht korrigieren
+VORHALT = 15.0     # mm über der Greifhöhe messen und korrigieren, dann erst ganz runter
 PARK_JAW_WAIT = 5.0  # s: so lange beim Start auf einen ruhenden Greifer warten
 EMPTY_T = 3.08     # rad: geht der Greifer weiter zu (leer gemessen: 3.135), hält er nichts. Kalibrierknopf
 
@@ -335,15 +339,33 @@ class RoArm:
         self.send(T=100)
         self.wait()
 
+    def move_genau(self, x, y, z, spd):
+        """Fahren und an der eigenen Rückmeldung nachkorrigieren: der Arm blieb in Armrichtung 15-50 mm zu kurz
+        (06.12.). -> (x, y) des Befehls, mit dem die gemeldete Position am Ziel liegt."""
+        cx, cy = x, y
+        self.move(cx, cy, z, spd=spd)
+        for _ in range(2):
+            p, _ = self.settle(still_mm=1.0, near_mm=1e6, timeout=1.5)
+            if not p:
+                break
+            dx, dy = x - p[0], y - p[1]
+            if math.hypot(dx, dy) < GENAU_MM or math.hypot(cx + dx - x, cy + dy - y) > KORREKTUR_MAX:
+                break
+            cx, cy = cx + dx, cy + dy
+            self.move(cx, cy, z, spd=SPEED_DOWN)
+        self.korrektur = (round(cx - x, 1), round(cy - y, 1))
+        return cx, cy
+
     def pick(self, x_mm, y_mm, z_mm, schritt=None):
-        """Werkzeug bei (x, y) in Greifhöhe z greifen: Greifer auf, drüber, langsam runter, zu, langsam losreißen,
-        zügig hoch. schritt(name): nach jedem Abschnitt (Greiftest macht dort ein Bild).
-        -> True, wenn der Greifer danach etwas hält."""
+        """Werkzeug bei (x, y) in Greifhöhe z greifen: Greifer auf, drüber, runter bis VORHALT über die Greifhöhe,
+        dort an der eigenen Rückmeldung nachkorrigieren, langsam ganz runter, zu, langsam losreißen, zügig hoch.
+        schritt(name): nach jedem Abschnitt (Greiftest macht dort ein Bild). -> True, wenn er danach etwas hält."""
         schritt = schritt or (lambda name: None)
         above = max(Z_ABOVE, z_mm + LIFT_MM)
         self.grip(False, wait=False)
         self.move(x_mm, y_mm, above, spd=SPEED_APPROACH)
         schritt("über dem Ziel")
+        x_mm, y_mm = self.move_genau(x_mm, y_mm, z_mm + VORHALT, spd=SPEED_DOWN)
         self.move(x_mm, y_mm, z_mm, spd=SPEED_DOWN)
         time.sleep(SETTLE)
         schritt("unten, vor dem Zugreifen")
@@ -477,10 +499,23 @@ def selftest():
     assert arm.pick(250, -40, 20) is True
     moves = [(c["x"], c["y"], c["z"], c["t"]) for c in arm.s.sent if c["T"] == 104]
     grips = [c["cmd"] for c in arm.s.sent if c["T"] == 106]
-    assert moves == [(250, -40, Z_ABOVE, GRIP_HALF), (250, -40, 20, GRIP_HALF),
+    assert moves == [(250, -40, Z_ABOVE, GRIP_HALF), (250, -40, 20 + VORHALT, GRIP_HALF), (250, -40, 20, GRIP_HALF),
                      (250, -40, 20 + LIFT_MM, GRIP_CLOSED), (250, -40, Z_ABOVE, GRIP_CLOSED)], moves
     speeds = [c["spd"] for c in arm.s.sent if c["T"] == 104]
-    assert speeds == [SPEED_APPROACH, SPEED_DOWN, SPEED_LIFT, SPEED_CARRY], "erst vorsichtig, dann schneller anheben"
+    assert speeds == [SPEED_APPROACH, SPEED_DOWN, SPEED_DOWN, SPEED_LIFT, SPEED_CARRY], "erst vorsichtig, dann schneller"
+    # Arm fährt 8 % zu kurz (Armrichtung): nach der Korrektur meldet er das Ziel
+    kurz = RoArm("fake", serial_cls=FakeSerial)
+    schreiben = kurz.s.write
+    def zu_kurz(data):
+        n = schreiben(data)
+        if json.loads(data)["T"] == 104:
+            x, y, z = kurz.s.pos
+            kurz.s.pos = (0.92 * x, 0.92 * y, z)
+        return n
+    kurz.s.write = zu_kurz
+    kurz.s.grip_stop = 2.9
+    assert kurz.pick(250, -40, 20)
+    assert math.dist(kurz.position()[:2], (250, -40)) < GENAU_MM and kurz.korrektur[0] > 15, (kurz.position(), kurz.korrektur)
     assert grips == [GRIP_HALF, GRIP_CLOSED]
     arm.release()
     cmds = [c for c in arm.s.sent if c["T"] != 105]  # Positionsabfragen dazwischen ignorieren

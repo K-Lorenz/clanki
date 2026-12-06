@@ -684,6 +684,54 @@ class RealRobot:
             d = max(dets, key=lambda d: d["conf"])
             return vision.grasp_check(self._table[0].H, d["poly"], d["center"], d["angle"])
 
+    def _werkzeuglage(self, name):
+        """Zuletzt erkannte Lage: (greifpunkt (x, y) mm, achse rad, enden (min, max) mm entlang der Achse) oder None."""
+        import cv2
+        import numpy as np
+        import vision
+        dets = [d for d in self.table_dets if d["name"] == name]
+        if not dets or not self._table or self._table[0].H is None:
+            return None
+        H, d = self._table[0].H, max(dets, key=lambda d: d["conf"])
+        g = np.array(vision.to_table(H, d["center"])) * 1000
+        cx, cy = d["center"]
+        q = np.array(vision.to_table(H, (cx + 10 * math.cos(d["angle"]), cy + 10 * math.sin(d["angle"])))) * 1000
+        achse = math.atan2(*(q - g)[::-1])
+        pts = cv2.perspectiveTransform(np.float32(d["poly"]).reshape(-1, 1, 2), H).reshape(-1, 2) * 1000
+        t = (pts - g) @ np.array([math.cos(achse), math.sin(achse)])
+        return tuple(g), achse, (float(t.min()), float(t.max()))
+
+    def skew_deg(self, name):
+        """Winkel zwischen Werkzeugachse am Greifpunkt und Armrichtung (0..90°) oder None."""
+        import greifen
+        lage = self._werkzeuglage(name)
+        return None if lage is None else greifen.schraeg_deg(*lage[0], lage[1])
+
+    def arm_push(self, name):
+        """Zu schräg liegendes Werkzeug mit geschlossenem Greifer am fernen Ende Richtung Armrichtung drehen.
+        Danach Ruhepose (Kamera frei); die Ablaufsteuerung erkennt neu und prüft. False: nichts geplant."""
+        import greifen
+        import roarm
+        lage = self._werkzeuglage(name)
+        plan = greifen.stoss_plan(*lage) if lage and self.greifen.fertig else None
+        if plan is None or self.arm != "home" or self.busy() or self._arm_lock.locked():
+            return False
+        start, ende, drehung = plan
+        s = self.greifen.befehl(*start, greifen.STOSS_HOEHE)
+        e = self.greifen.befehl(*ende, greifen.STOSS_HOEHE)
+        log(f"Drehe {name} um {drehung:+.0f}°: schiebe von x {s[0]:.0f} / y {s[1]:.0f} nach x {e[0]:.0f} / y {e[1]:.0f} mm")
+
+        def job(a):
+            a.grip(True)
+            a.move(s[0], s[1], s[2] + 60, spd=roarm.SPEED_APPROACH)
+            a.move(*s, spd=roarm.SPEED_DOWN)
+            a.move(*e, spd=roarm.SPEED_PUSH)
+            a.move(e[0], e[1], e[2] + 60, spd=roarm.SPEED_DOWN)
+            a.grip(False)
+            a.rest()
+        self._arm_job(job, 2.0)
+        return True
+
     def pick_ok(self):
         """Hat das Greifen geklappt? Greifer nicht ganz zu (roarm.holding). Ohne echten Arm: ja."""
         return True if not self.arm_dev else self._grip_ok
@@ -1744,6 +1792,7 @@ def greifen_aktion(robot, brain, action, data):
                     with robot._arm_lock:
                         bild("vorher")
                         ok = test["gehalten"] = arm.pick(*target, schritt=bild)
+                        test["korrektur"] = getattr(arm, "korrektur", None)
                         time.sleep(1.0)
                         arm.place(*ablage)
                         arm.rest()
@@ -1755,7 +1804,8 @@ def greifen_aktion(robot, brain, action, data):
                     GREIFEN["msg"] = (f"Greiftest {name}: Greifpunkt x {roh[0]:.0f} / y {roh[1]:.0f}, Tisch z {roh[2]:.0f}; "
                                       f"Versatz quer {e.versatz[0]:+.0f} / entlang {e.versatz[1]:+.0f} / Höhe "
                                       f"{e.versatz[2]:.0f} → Ziel x {target[0]:.0f} / y {target[1]:.0f} / z {target[2]:.0f} mm; "
-                                      f"Arm unten {d} vom Ziel; " + ("gehalten." if ok else "daneben (Greifer ganz zu)."))
+                                      f"Arm unten {d} vom Ziel (nachkorrigiert um {test['korrektur']} mm); "
+                                      + ("gehalten." if ok else "daneben (Greifer ganz zu)."))
                     log(GREIFEN["msg"])
                 except Exception as exc:
                     GREIFEN["msg"] = f"Arm-Fehler: {exc}"
