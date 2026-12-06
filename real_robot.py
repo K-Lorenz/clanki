@@ -87,7 +87,7 @@ from roarm import BASIS_NULL_GRAD, aufbau  # noqa: E402  Basis-Nullpunkt gedreht
 CAM_IN_ARM = (*aufbau(0.33, 0.0), 0.61 - 0.114)  # m: Vorderkamera; Aufbau: 33 cm vor dem Arm Richtung Tisch, z hoch
 CAM_YAW = 180.0 - BASIS_NULL_GRAD  # Grad: Blickrichtung der Kamera im Arm-System; Aufbau: zum Arm zurück (180°)
 HAND_AHEAD = 0.30   # m: so weit hält man die Hand vor den Körper (LiDAR misst den Körper); 05.12.: 0.25 lag zu weit weg
-REACH = (0.15, 0.35)  # m: waagerechte Reichweite mit Werkzeug; nie ganz ausgestreckt (Konrad 06.12., war 0,40)
+REACH = (0.15, 0.40)  # m: waagerechte Reichweite mit Werkzeug; zur Hand darf er ganz ausfahren, nur beim Drehen nicht
 HAND_Z = (0.00, 0.30)  # m: Höhe über der Arm-Basis, in der übergeben wird
 HAND_WAIT = 3.0     # s auf eine Hand warten, sonst Standard-Übergabepose
 HAND_ABOVE = 0.05   # m: Werkzeug so weit über der Handfläche halten (fällt beim Loslassen hinein)
