@@ -1426,7 +1426,7 @@ def teach_save(robot, form):
 
 
 # --- Greifen: Einmessen von Hand, geführte Griffe, Greiftest (greifen.py rechnet) ---
-GREIFEN = {"px": None, "roh": None, "werkzeug": None, "griffe": [], "msg": "", "test": None, "bilder": []}
+GREIFEN = {"px": None, "roh": None, "werkzeug": None, "griffe": [], "msg": "", "test": None, "bilder": [], "marken": []}
 
 
 def greifen_frei(robot, brain):
@@ -1469,6 +1469,8 @@ def greifen_bild(robot):
         cv2.putText(img, label, (int(p[0]) + 12, int(p[1]) - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
     if GREIFEN["px"]:
         cv2.drawMarker(img, tuple(map(int, GREIFEN["px"])), (0, 220, 255), cv2.MARKER_CROSS, 30, 2)
+    for u, v in GREIFEN["marken"]:
+        cv2.rectangle(img, (int(u) - 14, int(v) - 14), (int(u) + 14, int(v) + 14), (0, 220, 255), 2)
     if e.fertig:
         import numpy as np
         Hi = np.linalg.inv(e.H)
@@ -1556,6 +1558,20 @@ def greifen_aktion(robot, brain, action, data):
             e.punkte.pop()
             _speichern(robot, e)
         return f"Letzten Punkt gelöscht, noch {len(e.punkte)}."
+    if action == "marken":
+        GREIFEN["marken"] = greifen.marken_finden(robot.table_raw_frame())
+        return (f"{len(GREIFEN['marken'])} Punkte im Bild gefunden (gelbe Quadrate). Für jeden: Arm festhalten, "
+                f"„Arm locker“, Greifermitte drauf, „Punkt übernehmen“ – ohne Klick.")
+    if action == "kamera_neu":
+        neu = greifen.zuordnen(e.punkte, greifen.marken_finden(robot.table_raw_frame()))
+        if neu is None:
+            return ("Kamera nicht neu eingemessen: die gespeicherten Punkte passen zu keinem Muster im Bild. Arm in "
+                    "Ruhepose? Alle Punkte frei sichtbar? Sonst Punkte neu führen.")
+        weg = max(math.dist(a[:2], b[:2]) for a, b in zip(e.punkte, neu))
+        e.punkte = neu
+        _speichern(robot, e)
+        return f"Kamera neu eingemessen ({len(neu)} Punkte, bis {weg:.0f} px verschoben, Restfehler bis " \
+               f"{max(robot.greifen.fehler):.1f} mm)."
     if action == "punkte_neu":
         _speichern(robot, greifen.Einmessung({"versatz": e.versatz}))
         GREIFEN.update(px=None, roh=None, griffe=[])
@@ -1578,12 +1594,21 @@ def greifen_aktion(robot, brain, action, data):
             arm.torque(False)
             return "Motoren locker: Arm von Hand führen. Gelber Punkt im Bild = Greifer laut Arm."
         if action == "punkt":
-            if GREIFEN["px"] is None:
-                return "Erst die Marke im Bild anklicken."
             p = arm.position()
             if p is None:
                 return "Arm antwortet nicht."
-            e.punkte.append([*GREIFEN["px"], *p])
+            px = GREIFEN["px"]
+            if px is None and GREIFEN["marken"] and e.fertig:
+                # der gefundene Punkt, der der Greiferposition (über die bisherige Einmessung) am nächsten liegt
+                import numpy as np
+                hier = greifen._abbilden(np.linalg.inv(e.H), [p[:2]])[0]
+                px = min(GREIFEN["marken"], key=lambda m: math.dist(m, hier))
+                if math.dist(px, hier) > 80:
+                    return "Kein gefundener Punkt nahe am Greifer. Punkt im Bild anklicken und nochmal übernehmen."
+            if px is None:
+                return "Erst „Punkte im Bild suchen“ (Arm in Ruhepose) oder die Marke im Bild anklicken."
+            e.punkte = [q for q in e.punkte if math.dist(q[:2], px) > 30]  # denselben Punkt neu messen = ersetzen
+            e.punkte.append([*px, *p])
             GREIFEN["px"] = None
             _speichern(robot, e)
             e = robot.greifen
@@ -1648,6 +1673,30 @@ def greifen_aktion(robot, brain, action, data):
             return (f"Versatz gespeichert: quer {quer:+.1f}, entlang {entlang:+.1f} mm, Höhe {hoehe:.1f} mm über dem "
                     f"Tisch. Streuung {streuung:.1f} mm" + (" – zu groß, Punkte prüfen und neu führen." if
                                                            streuung > greifen.GUT_MM else "."))
+        if action == "anfahren":
+            if not e.punkte:
+                return "Keine Punkte eingemessen."
+            punkte = [list(q) for q in e.punkte]
+            robot.calibrating = True
+
+            def fahren():
+                try:
+                    with robot._arm_lock:
+                        for i, (_, _, x, y, z) in enumerate(punkte):
+                            GREIFEN["msg"] = f"Punkt {i + 1}/{len(punkte)}: Greifer 15 mm über der Marke …"
+                            arm.move(x, y, z + 60, spd=roarm.SPEED_APPROACH)
+                            arm.move(x, y, z + 15, spd=roarm.SPEED_DOWN)
+                            time.sleep(2.0)
+                            arm.move(x, y, z + 60, spd=roarm.SPEED_DOWN)
+                        arm.rest()
+                    GREIFEN["msg"] = "Alle Punkte angefahren. Stand der Greifer jeweils mittig über der Marke?"
+                except Exception as exc:
+                    GREIFEN["msg"] = f"Arm-Fehler: {exc}"
+                    robot._arm_failed(exc)
+                finally:
+                    robot.calibrating = False
+            threading.Thread(target=fahren, daemon=True).start()
+            return "Fahre die Punkte an …"
         if action == "test":
             name = data.get("name")
             if not e.fertig:
@@ -1730,10 +1779,15 @@ main{{padding-bottom:0}}
 <label><input type=radio name=modus value=marke checked> Einmess-Marke</label>
 <label><input type=radio name=modus value=greifpunkt> Greifpunkt am gewählten Werkzeug</label></fieldset>
 <details open><summary><strong>1 · Punkte</strong></summary>
-<p class=hint>Marke (Münze, Klebepunkt) auf den Tisch legen und im Bild anklicken. Arm festhalten, „Arm locker“,
-Greifermitte (zwischen den Backen) genau auf die Marke setzen, „Punkt übernehmen“. 5–6 Punkte über den ganzen Tisch
-verteilt. Rote Punkte (Restfehler über 5 mm) löschen und neu messen.</p>
-<div class=actions><button data-a=locker>Arm locker</button><button data-a=punkt>Punkt übernehmen</button>
+<p class=hint><b>Kamera verrutscht?</b> Arm in Ruhepose, „Kamera neu einmessen“ – fertig, ohne Führen.</p>
+<div class=actions><button data-a=kamera_neu>Kamera neu einmessen</button>
+<button class=secondary data-a=anfahren>Punkte anfahren (Kontrolle)</button></div>
+<p class=hint><b>Erstes Mal / Tisch neu:</b> Arm in Ruhepose, „Punkte im Bild suchen“ (gelbe Quadrate). Für jeden
+Punkt: Arm festhalten, „Arm locker“, Greifermitte (zwischen den Backen) genau auf den Punkt, „Punkt übernehmen“.
+Ein Punkt, der schon gemessen ist, wird dabei ersetzt. Ohne Einmessung oder bei Zweifel: Punkt vorher im Bild
+anklicken. Rote Punkte (Restfehler über 5 mm) neu messen.</p>
+<div class=actions><button class=secondary data-a=marken>Punkte im Bild suchen</button>
+<button data-a=locker>Arm locker</button><button data-a=punkt>Punkt übernehmen</button>
 <button class=secondary data-a=fest>Arm fest</button></div>
 <div class=actions><button class="secondary outline" data-a=punkt_weg>Letzten Punkt löschen</button>
 <button class="secondary outline" data-a=punkte_neu>Alle Punkte löschen</button></div></details>

@@ -137,6 +137,51 @@ def abweichung(roh, gefuehrt):
     return float(d @ quer), float(d @ entlang), float(g[2] - z)
 
 
+MARKE_DUNKLER = 80    # Kalibrierknopf: so viel dunkler als der Tisch drumherum zählt als aufgemalter Punkt
+MARKE_FLAECHE = (20, 2000)  # Kalibrierknopf: px² eines Punkts im Bild (Werkzeuge sind größer)
+MAX_KANDIDATEN = 8    # mehr Kandidaten machen die Zuordnung langsam (Permutationen)
+MAX_VERSCHIEBUNG = 200  # px: so weit darf die Kamera seit der letzten Einmessung verrutscht sein
+
+
+def marken_finden(frame):
+    """Aufgemalte schwarze Punkte auf dem hellen Tisch -> [(u, v)] Bildmitten, kompakteste zuerst."""
+    import cv2
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    small = cv2.resize(gray, None, fx=0.25, fy=0.25, interpolation=cv2.INTER_AREA)
+    bg = cv2.resize(cv2.medianBlur(small, 21), gray.shape[::-1])  # Tischhelligkeit je Stelle
+    dark = ((cv2.subtract(bg, gray) > MARKE_DUNKLER) & (bg > 150)).astype(np.uint8)
+    n, _, stats, centers = cv2.connectedComponentsWithStats(dark)
+    found = []
+    for i in range(1, n):
+        x, y, w, h, area = stats[i]
+        if MARKE_FLAECHE[0] <= area <= MARKE_FLAECHE[1] and max(w, h) <= 2.5 * min(w, h):
+            found.append((area / (w * h), tuple(float(c) for c in centers[i])))
+    return [c for _, c in sorted(found, reverse=True)[:MAX_KANDIDATEN]]
+
+
+def zuordnen(punkte, kandidaten):
+    """Gespeicherte Einmesspunkte [u, v, x, y, z] den im Bild gefundenen Punkten zuordnen (Kamera verrutscht).
+    Jede Zuordnung muss mit einer Homographie aufgehen (Restfehler ≤ GUT_MM); unter denen gewinnt die mit der
+    kleinsten Verschiebung gegenüber den alten Bildpunkten - sonst passt ein symmetrisches Muster (4 Ecken + Mitte)
+    auch um 180° gedreht. -> neue Punktliste oder None."""
+    from itertools import permutations
+    n = len(punkte)
+    if n < MIN_PUNKTE or len(kandidaten) < n:
+        return None
+    alt = np.array([p[:2] for p in punkte])
+    best = None
+    for wahl in permutations(range(len(kandidaten)), n):
+        neu = np.array([kandidaten[i] for i in wahl])
+        weg = float(np.hypot(*(neu - alt).T).max())
+        if weg > MAX_VERSCHIEBUNG or (best and weg >= best[0]):
+            continue
+        versuch = [[*neu[k], *punkte[k][2:]] for k in range(n)]
+        H, _, fehler = passen(versuch)
+        if H is not None and max(fehler) <= GUT_MM:
+            best = (weg, versuch)
+    return best[1] if best else None
+
+
 def schraeg_deg(x, y, achse):
     """Winkel zwischen Werkzeugachse (rad, Arm-System, ohne Richtung) und Armrichtung am Greifpunkt, 0..90°."""
     return abs(math.degrees(math.remainder(achse - math.atan2(y, x), math.pi)))
@@ -170,6 +215,20 @@ def selftest():
     assert schraeg_deg(200, 0, 0.0) == 0 and abs(schraeg_deg(200, 0, math.pi) - 0) < 1e-9
     assert abs(schraeg_deg(0, 200, 0.0) - 90) < 1e-9 and abs(schraeg_deg(200, 200, 0.0) - 45) < 1e-9
     assert not Einmessung({"punkte": punkte[:3]}).fertig
+    # Kamera verrutscht um (15, -10) px; vier Ecken + Mitte sind symmetrisch, dazu zwei Störkandidaten
+    rahmen = [(60, -180), (360, -180), (360, 180), (60, 180), (210, 0)]
+    alt = [[*kamera(x, y), x, y, -90.0] for x, y in rahmen]
+    kandidaten = [(pu + 15, pv - 10) for pu, pv, *_ in alt][::-1] + [(900, 100), (300, 500)]
+    neu = zuordnen(alt, kandidaten)
+    assert neu and all(abs(n[0] - a[0] - 15) < 1e-6 and abs(n[1] - a[1] + 10) < 1e-6 for n, a in zip(neu, alt)), neu
+    assert zuordnen(alt, kandidaten[:3]) is None
+    import cv2
+    bild = np.full((720, 1280, 3), 225, np.uint8)
+    for pu, pv in [(400, 100), (900, 620), (640, 360)]:
+        cv2.circle(bild, (pu, pv), 7, (20, 20, 20), -1)
+    cv2.rectangle(bild, (100, 300), (300, 340), (20, 20, 20), -1)  # Werkzeug: zu groß
+    gefunden = sorted((round(pu), round(pv)) for pu, pv in marken_finden(bild))
+    assert gefunden == [(400, 100), (640, 360), (900, 620)], gefunden
     with tempfile.TemporaryDirectory() as d:
         path = os.path.join(d, "calib.json")
         with open(path, "w") as f:
