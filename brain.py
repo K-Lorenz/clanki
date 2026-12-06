@@ -214,6 +214,36 @@ class Brain(DirectCommands):
     def _vision_off(self):
         return getattr(self.robot, "vision_mode", "auto") == "off"
 
+    def take(self, tool):
+        """Werkzeug vom Tisch aufnehmen, ohne zu fahren; danach hält der Arm es über dem Tisch."""
+        if self._vision_off():
+            return VISION_OFF_MESSAGE
+        if reason := self._tool_interlock():
+            return reason
+        if self.robot.arm != "home" or self.robot.busy() or self.state != "IDLE":
+            return "Der Arm ist noch beschäftigt. Gleich nochmal."
+        if tool not in self.robot.tools(max_age=5):
+            return f"{tool} liegt nicht auf dem Tisch."
+        if not self._queue_if_current(self._stop_generation, "take", tool):
+            return "Auftrag durch Stopp verworfen."
+        return f"Ich nehme {tool} auf."
+
+    def give(self):
+        """Gehaltenes Werkzeug der Hand hinhalten (ohne zu fahren); loslassen auf "danke"/release."""
+        if self.robot.holding is None:
+            return "Ich halte nichts."
+        if not self._queue_if_current(self._stop_generation, "give", None):
+            return "Auftrag durch Stopp verworfen."
+        return "Ich reiche es dir."
+
+    def put_back(self):
+        """Gehaltenes Werkzeug dorthin zurücklegen, wo es gegriffen wurde."""
+        if self.robot.holding is None:
+            return "Ich halte nichts."
+        if not self._queue_if_current(self._stop_generation, "putback", None):
+            return "Auftrag durch Stopp verworfen."
+        return "Ich lege es zurück."
+
     def bring(self, tool):
         generation = self._stop_generation
         if self._vision_off():
@@ -661,6 +691,8 @@ class Brain(DirectCommands):
                     self._to("IDLE")
                 else:
                     self._say("retry")
+            elif self.goal == "take":
+                self._to("IDLE")  # hält das Werkzeug über dem Tisch; weiter mit give oder putback
             else:
                 self._to("HANDOVER")
 
@@ -670,7 +702,7 @@ class Brain(DirectCommands):
         elif self.state == "HANDOVER" and not r.busy():
             if r.arm == "holding" or (r.arm == "handover" and not self.offer_started):
                 with self._control_lock:
-                    if self._recipient_ready():
+                    if self.goal == "give" or self._recipient_ready():
                         self.offer_started = r.arm_handover() is not False
                         self._mechanism_face = "offering"
             elif r.arm == "handover" and self.offered is None:
@@ -1073,6 +1105,22 @@ class Brain(DirectCommands):
                 if arg == self._stop_generation:
                     self.show_reaction("picking" if cmd == "grip" else "releasing")
                 self._operator_message(message)
+        elif cmd == "take":
+            if r.arm != "home" or r.busy() or self.state != "IDLE":
+                return
+            self.goal, self.tool, self.drops = "take", arg, 0
+            self._to("PICK")
+        elif cmd == "give":
+            if r.holding is None or self.state != "IDLE" or r.busy():
+                return
+            self.goal = "give"
+            self._to("HANDOVER")
+        elif cmd == "putback":
+            if r.holding is None or self.state not in ("IDLE", "HANDOVER"):
+                return
+            if r.arm_place():  # wartet am Arm, bis eine laufende Fahrt zur Hand fertig ist
+                self.goal = None
+                self._to("IDLE")
         elif cmd in VISION_COMMANDS:
             if r.arm != "home" or r.busy():
                 return

@@ -57,6 +57,7 @@ class Robot(Protocol):
     def arm_light_state(self) -> dict[str, bool | None]: ...  # verfügbar und zuletzt gesendeter Schaltzustand
     def arm_pick(self, name: str, x: float, y: float) -> bool | None: ...  # False: Arm belegt / nicht eingemessen
     def arm_handover(self) -> bool | None: ...  # False, wenn das Angebot nicht starten konnte
+    def arm_place(self) -> bool: ...  # gehaltenes Werkzeug zurück an die Greifstelle; False: nichts zu tun
     def pause_handover(self) -> None: ...  # weitere Angebote und noch ausstehendes Öffnen widerrufen
     def handover_opened(self) -> bool: ...  # Öffnungsbefehl für genau diesen Empfänger übertragen
     def arm_release(self, *, require_recipient: bool = False) -> None: ...  # Greifer auf, Arm zurück in Ruhepose
@@ -185,9 +186,18 @@ class FakeRobot:
     def arm_pick(self, name, x, y):
         if self.arm != "home" or self.holding is not None or self.manual_grip:
             return False
-        self.on_table.pop(name, None)
+        self._picked_at = (name, self.on_table.pop(name, (x, y)))
         self.holding, self.arm = name, "holding"
         self._hold(2.5)
+
+    def arm_place(self):
+        if self.holding is None or self.arm not in ("holding", "handover"):
+            return False
+        name, pos = self._picked_at
+        self.on_table[name] = pos
+        self.holding, self.arm = None, "home"
+        self._hold(2.0)
+        return True
 
     def arm_handover(self):
         if self.holding is None or self.handover_opened():

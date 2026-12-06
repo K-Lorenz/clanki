@@ -23,7 +23,7 @@ from runtime_settings import RuntimeSettings, settings_path
 TICK = 0.05  # s; 20 Hz Regeltakt
 
 
-COMMANDS = ("bring NAME | come | "
+COMMANDS = ("bring NAME | take NAME | give | putback | come | "
             "follow [person|white_cap|red_hair] | folge mir | "
             "turn left|right [Grad] | move forward|backward [Meter] | light on|off | "
             "grip | open | fistbump | armstatus | release | stop | see | quit")
@@ -35,8 +35,9 @@ def command(brain, line):
     cmd, args = (parts[0], parts[1:]) if parts else ("", [])
     if cmd.casefold() == "folge" and [arg.casefold() for arg in args] == ["mir"]:
         return brain.follow()
-    if cmd == "bring":
-        return brain.bring(*args) if len(args) == 1 else "Aufruf: bring NAME"
+    if cmd in ("bring", "take"):
+        action = brain.bring if cmd == "bring" else brain.take
+        return action(*args) if len(args) == 1 else f"Aufruf: {cmd} NAME"
     if cmd == "light":
         if args not in (["on"], ["off"]):
             return "Aufruf: light on|off"
@@ -51,6 +52,8 @@ def command(brain, line):
         return "Aufruf: move forward|backward [Meter]"
     actions = {
         "come": brain.come,
+        "give": brain.give,
+        "putback": brain.put_back,
         "follow": lambda: brain.follow(" ".join(args)) if args else brain.follow(),
         "release": lambda: brain.open_grip() if brain.state == "IDLE" and brain.robot.holding is None else brain.release(),
         "grip": brain.grip,

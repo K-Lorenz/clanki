@@ -642,29 +642,36 @@ class RealRobot:
             return False
         target = self.greifen.ziel(x * 1000, y * 1000) if self.greifen.fertig else None
         self.holding, self.arm, self._grip_ok = name, "holding", False
-        mode = self._follow_mode
         motion = self._begin_handover()
         log(f"Arm greift {name} bei ({x:.3f}, {y:.3f}) m" + (
             f" -> x {target[0]:.0f}, y {target[1]:.0f}, z {target[2]:.0f} mm" if target else ""))
 
         def job(a):
-            import roarm
             if motion.stopped.is_set():
                 self.holding, self.arm = None, "home"
                 return
             self._grip_ok = a.pick(*target)
             log(f"Greifer hält etwas: {'ja' if self._grip_ok else 'nein'}")
-            if self._grip_ok and not mode.lock_target and not motion.stopped.is_set():
-                # gleich dahin, wo übergeben wird: zur Hand, wenn sie schon zu sehen ist
-                t = self.hand_target()
-                if motion.stopped.is_set():
-                    return
-                if t:
-                    log(f"Direkt zur Hand: x {t[0]:.0f}, y {t[1]:.0f}, z {t[2]:.0f} mm")
-                    a.move(*t, spd=roarm.SPEED_HAND, handover_motion=motion)
-                else:
-                    a.handover(handover_motion=motion)
+        self._pick_target = target
         self._arm_job(job, 2.5)
+        return True
+
+    def arm_place(self):
+        """Gehaltenes Werkzeug dort ablegen, wo es gegriffen wurde; Arm in Ruhepose. False: nichts zu tun."""
+        target = getattr(self, "_pick_target", None)
+        if self.holding is None or self.arm not in ("holding", "handover") or (self.arm_dev and target is None):
+            return False
+        self._cancel_handover()  # Handfolger anhalten
+        self.arm = "holding"
+        log(f"Lege {self.holding} zurück")
+
+        def job(a):
+            a.place(*target)
+            a.rest()
+            self.holding, self.arm = None, "home"
+        if not self.arm_dev:
+            self.holding, self.arm = None, "home"
+        self._arm_job(job, 2.0)
         return True
 
     def grasp_problem(self, name):
@@ -1265,7 +1272,11 @@ def drive_page():
 <div class=pad3><span></span><button data-v=1 data-w=0>↑</button><span></span>
 <button data-v=0 data-w=1>↺</button><button data-v=0 data-w=0>■</button><button data-v=0 data-w=-1>↻</button>
 <span></span><button data-v=-1 data-w=0>↓</button><span></span></div>
-<h3>Aufträge</h3>
+<h3>Am Tisch</h3>
+<div class=actions><select id=nimm>{"".join(f"<option>{t}</option>" for t in TOOLS)}</select>
+<button onclick="fetch('/cmd', {{method: 'POST', body: 'take ' + nimm.value}}).then(r => r.text()).then(t => answer.textContent = t)">Nimm auf</button>
+<button data-cmd="give">Übergib an die Hand</button><button class=secondary data-cmd="putback">Leg zurück auf den Tisch</button></div>
+<h3>Bring mir (fährt zur Person)</h3>
 <div class=actions>{tools}</div>
 <div class=actions><button data-cmd="come">Komm her</button><button data-cmd="follow">Folge mir</button>
 <button class=secondary data-cmd="follow white_cap">Folge weißer Kappe</button>
