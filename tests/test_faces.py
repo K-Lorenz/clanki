@@ -2,11 +2,12 @@ import json
 import unittest
 from hashlib import sha256
 from pathlib import Path
+from unittest.mock import patch
 
 import pygame
 
 from brain import Brain, FACE_SLEEP_AFTER
-from face_display import FacePlayer
+from face_display import FacePlayer, face_window_needs_redraw, hide_face_cursor
 from robot import FakeRobot
 
 
@@ -220,6 +221,31 @@ class BrainFaceTests(unittest.TestCase):
         self.assertEqual(self.brain.face, "listening")
         self.brain.set_listening(False)
         self.assertEqual(self.brain.face, "idle")
+
+
+class FaceCursorTests(unittest.TestCase):
+    def test_face_cursor_is_fully_transparent(self):
+        with patch("pygame.mouse.set_cursor") as set_cursor, patch("pygame.mouse.set_visible") as set_visible:
+            hide_face_cursor()
+        hotspot, image = set_cursor.call_args.args
+        self.assertEqual(hotspot, (0, 0))
+        self.assertEqual(pygame.mask.from_surface(image).count(), 0)
+        set_visible.assert_called_once_with(True)
+
+    def test_driver_without_a_custom_cursor_uses_native_hiding(self):
+        with patch("pygame.mouse.set_cursor", side_effect=pygame.error), patch("pygame.mouse.set_visible") as visible:
+            hide_face_cursor()
+        visible.assert_called_once_with(False)
+
+    def test_fullscreen_restores_cursor_on_reentry_and_restore(self):
+        with patch("face_display.hide_face_cursor") as hide:
+            for event in (pygame.WINDOWENTER, pygame.WINDOWFOCUSGAINED, pygame.WINDOWRESTORED, pygame.WINDOWSHOWN):
+                self.assertTrue(face_window_needs_redraw(event, fullscreen=True))
+            self.assertEqual(hide.call_count, 4)
+            self.assertTrue(face_window_needs_redraw(pygame.WINDOWENTER, fullscreen=False))
+            self.assertTrue(face_window_needs_redraw(pygame.WINDOWEXPOSED, fullscreen=True))
+            self.assertFalse(face_window_needs_redraw(pygame.MOUSEMOTION, fullscreen=True))
+            self.assertEqual(hide.call_count, 4)
 
 
 class FaceAssetTests(unittest.TestCase):

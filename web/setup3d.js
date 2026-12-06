@@ -13,13 +13,14 @@
     const strokes = [], faces = [], markers = [], notes = [];
     const local = (arm, z) => [...data.toTable(arm), z];
     const segment = (a, b, color, width = 1, dashed = false) => strokes.push({a, b, color, width, dashed});
-    const marker = (p, label, color, radius = 3) => markers.push({p, label, color, radius});
+    const marker = (p, label, color, radius = 3, ring = false) => markers.push({p, label, color, radius, ring});
+    const cornerLabel = i => i ? String(i + 1) : "1 · Tischursprung";
     const table = data.references.map(p => data.toTable(p)).map(p => p && [...p, 0]);
     if (table.length === 4 && table.every(Boolean)) {
       faces.push({points: table, color: "#293f48"});
       table.forEach((a, i) => {
         segment(a, table[(i + 1) % 4], "#84bfd5", 1.8);
-        marker(a, i ? String(i + 1) : "1 · (0, 0, 0)", "#a6deff", i ? 3 : 4);
+        marker(a, cornerLabel(i), "#a6deff", i ? 3 : 4);
       });
       data.grid.forEach(({xy_mm: ends}) => segment(local(ends[0], 0), local(ends[1], 0), "#46636c"));
       const axisLength = clamp(Math.min(Math.hypot(...table[1]), Math.hypot(...table[3])) * .20, 15, 75);
@@ -29,12 +30,14 @@
         marker(to, "+" + name, color, 2);
       });
     } else {
-      table.forEach((p, i) => { if (p) marker(p, String(i + 1), "#a6deff"); });
+      table.forEach((p, i) => { if (p) marker(p, cornerLabel(i), "#a6deff"); });
     }
 
     const hasTableZ = number(data.tableZ);
-    const base = local([0, 0], hasTableZ ? -data.tableZ : 0);
-    marker(base, hasTableZ ? "Arm-Basis" : "Arm-Basis · XY", "#d0dce1", 5);
+    const base = [...data.armBase, hasTableZ ? -data.tableZ : 0];
+    if (hasTableZ && data.tableZ !== 0)
+      segment([...data.armBase, 0], base, data.armBaseColor, 1, true);
+    marker(base, hasTableZ ? "Armbasis" : "Armbasis · XY", data.armBaseColor, 8, true);
     if (!hasTableZ) notes.push("Arm-Z der Tischfläche fehlt. Arm und Sperrzonen erscheinen nur im Grundriss.");
     if (data.camera) {
       const hasGap = number(data.gap) && data.gap > 0;
@@ -131,7 +134,12 @@
       const [x, y] = screen(mark.p);
       if (x < 0 || y < 0 || x > w || y > h) continue;
       ctx.beginPath(); ctx.arc(x, y, mark.radius, 0, 2 * Math.PI);
-      ctx.fillStyle = mark.color; ctx.fill(); ctx.strokeStyle = "#132128"; ctx.lineWidth = 1; ctx.stroke();
+      if (mark.ring) {
+        ctx.strokeStyle = "#132128"; ctx.lineWidth = 5; ctx.stroke();
+        ctx.strokeStyle = mark.color; ctx.lineWidth = 2.5; ctx.stroke();
+      } else {
+        ctx.fillStyle = mark.color; ctx.fill(); ctx.strokeStyle = "#132128"; ctx.lineWidth = 1; ctx.stroke();
+      }
       if (!mark.label) continue;
       const width = Math.min(w - 12, ctx.measureText(mark.label).width);
       const tx = clamp(x + 6, 4, w - width - 5);

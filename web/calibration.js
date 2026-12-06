@@ -4,7 +4,7 @@
   const root = $("calibration");
   const corners = ["Schraube rechts oben", "Rechts unten", "Links unten", "Links oben"];
   const measures = [["cal-length", "table_length_mm", 1], ["cal-width", "table_width_mm", 3]];
-  const colors = {corner: "#8bd1ff", grid: "#5197ad", probe: "#ffcc70", grip: "#79e4bd", camera: "#ceb2ff"};
+  const colors = {corner: "#8bd1ff", grid: "#5197ad", probe: "#ffcc70", grip: "#79e4bd", camera: "#ceb2ff", armBase: "#e0f785"};
   const isPoint = point => Array.isArray(point) && point.length >= 2 && point.slice(0, 2).every(Number.isFinite);
   const copy = value => JSON.parse(JSON.stringify(value));
   const fmt = number => Number(number.toFixed(1)).toLocaleString("de-DE");
@@ -453,13 +453,22 @@
     const camera = preview?.camera_xy_mm ?? (marks.length === 4 ? ["camera_x_m", "camera_y_m"].map((key, i) =>
       Number.isFinite(draft?.[key]) ? draft[key] * 1000 : marks.reduce((sum, p) => sum + p[i], 0) / 4) : null);
     const probe = preview?.probe, gripper = preview?.arm;
+    let tableZ = preview?.z_table_mm ?? savedTableZ;
+    if (!preview && marks.length === 4 && marks.every(p => Number.isFinite(p[2]))
+        && (tableZ === null || marks.some((p, i) => p[2] !== saved?.arm_mm[i]?.[2]))) {
+      tableZ = marks.reduce((sum, p) => sum + p[2], 0) / 4;
+    }
+    const armBase = tablePoint([0, 0], frame);
+    const armBaseCoordinates = $("cal-arm-base-coordinates");
+    let baseText = " · Tischbezug fehlt";
+    if (armBase) {
+      const xy = ` · Tisch ${virtualCorners() ? "≈ " : ""}X ${fmt(armBase[0])} / Y ${fmt(armBase[1])}`;
+      baseText = Number.isFinite(tableZ) ? `${xy} / Z ${fmt(-tableZ)} mm` : `${xy} mm (XY)`;
+    }
+    if (armBaseCoordinates.textContent !== baseText) armBaseCoordinates.textContent = baseText;
     if (!$("cal-setup-panel").hidden) {
-      let tableZ = preview?.z_table_mm ?? savedTableZ;
-      if (!preview && marks.length === 4 && marks.every(p => Number.isFinite(p[2]))
-          && (tableZ === null || marks.some((p, i) => p[2] !== saved?.arm_mm[i]?.[2]))) {
-        tableZ = marks.reduce((sum, p) => sum + p[2], 0) / 4;
-      }
-      window.clankiSetup3d.update(frame && {references, toTable: p => tablePoint(p, frame), tableZ,
+      window.clankiSetup3d.update(frame && {references, toTable: p => tablePoint(p, frame), tableZ, armBase,
+        armBaseColor: colors.armBase,
         camera, cameraApprox: draft.camera_x_m == null || draft.camera_y_m == null, gap: draft.camera_gap_m,
         grid: preview?.grid ?? [], probe, gripper, zones: window.clankiWorkspace?.volumes() ?? []});
       return;
@@ -471,8 +480,9 @@
       return;
     }
     const workPoints = window.clankiWorkspace?.plotPoints() ?? [];
-    const points = [[0, 0], ...marks, ...workPoints, camera, probe?.xy_mm, probe?.grip_mm, gripper?.xy_mm]
+    const points = [...marks, ...workPoints, camera, probe?.xy_mm, probe?.grip_mm, gripper?.xy_mm]
       .filter(isPoint).map(p => tablePoint(p, frame));
+    points.push(armBase);
     // Tisch-X zeigt zur Armseite (unten), Tisch-Y nach links. Beide Achsen nutzen denselben Maßstab.
     const xs = points.map(p => p[0]), ys = points.map(p => p[1]);
     const loX = Math.min(...xs), hiX = Math.max(...xs), loY = Math.min(...ys), hiY = Math.max(...ys);
@@ -508,8 +518,7 @@
       line(ctx, loop, colors.corner, 1.6);
     }
     window.clankiWorkspace?.drawFootprints(ctx, projectArm);
-    references.forEach((p, i) => point(ctx, projectArm(p), colors.corner, i ? String(i + 1) : "1 · (0, 0)", i === selected ? "ring" : "dot"));
-    point(ctx, projectArm([0,0]), "#dce6e9", "Arm-Basis");
+    references.forEach((p, i) => point(ctx, projectArm(p), colors.corner, i ? String(i + 1) : "1 · Tischursprung", i === selected ? "ring" : "dot"));
     const knownCamera = Number.isFinite(draft?.camera_x_m) && Number.isFinite(draft?.camera_y_m);
     point(ctx, projectArm(camera), colors.camera, knownCamera ? "Kamera" : "Kamera ≈", "cross");
     point(ctx, projectArm(gripper?.xy_mm), "#ffffff", "Greifer", "cross", true);
@@ -518,6 +527,7 @@
       point(ctx, projectArm(probe.grip_mm), colors.grip, "", "ring");
       point(ctx, projectArm(probe.xy_mm), colors.probe, "", "cross");
     }
+    point(ctx, project(armBase), colors.armBase, "Armbasis", "ring", true);
   }
   function render() {
     cameraView(); mapView();

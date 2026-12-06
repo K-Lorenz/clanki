@@ -173,10 +173,7 @@ def run(stack, simulation, want_voice, audio, face, screen, hotspot):
             full = False
     if face:
         import pygame
-        redraw_events = (
-            pygame.WINDOWEXPOSED, pygame.WINDOWSHOWN, pygame.WINDOWRESTORED,
-            pygame.WINDOWFOCUSGAINED, pygame.WINDOWSIZECHANGED,
-        )
+        from face_display import face_window_needs_redraw
     n = 0
     last_tick = time.monotonic()
     while not stopping.is_set():
@@ -195,7 +192,7 @@ def run(stack, simulation, want_voice, audio, face, screen, hotspot):
                 if event.type == pygame.QUIT or (event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE):
                     brain.stop()
                     return
-                if event.type in redraw_events:
+                if face_window_needs_redraw(event.type, fullscreen=True):
                     force = True
                 if event.type == pygame.KEYDOWN and event.key == pygame.K_SPACE and voice:
                     voice.wake()

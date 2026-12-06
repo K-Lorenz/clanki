@@ -13,6 +13,9 @@ from emote_audio import EmoteAudio
 FACE_ASSETS = Path(__file__).with_name("faces")
 ATLAS_CACHE_SIZE = 4
 FRAME_CACHE_BYTES = 16 * 1024 * 1024  # nur der aktuelle Clip, einschließlich Ausgabepuffer
+CURSOR_REFRESH_EVENTS = {
+    pygame.WINDOWENTER, pygame.WINDOWSHOWN, pygame.WINDOWRESTORED, pygame.WINDOWFOCUSGAINED,
+}
 
 
 def wifi_off_icon():
@@ -137,6 +140,26 @@ class FacePlayer:
         return True
 
 
+def hide_face_cursor():
+    """Ein transparenter Cursor bleibt auch bei erneuter Zuweisung durch den Fenstermanager unsichtbar."""
+    cursor = pygame.Surface((8, 8), pygame.SRCALPHA)
+    cursor.fill((0, 0, 0, 0))
+    try:
+        pygame.mouse.set_cursor((0, 0), cursor)
+    except pygame.error:  # z. B. SDL ohne eigenen Farbcursor
+        pygame.mouse.set_visible(False)
+    else:
+        pygame.mouse.set_visible(True)  # SDL soll die transparente Fläche an den Desktop übergeben.
+
+
+def face_window_needs_redraw(event_type, *, fullscreen):
+    if event_type in CURSOR_REFRESH_EVENTS:
+        if fullscreen:
+            hide_face_cursor()
+        return True
+    return event_type in (pygame.WINDOWEXPOSED, pygame.WINDOWSIZECHANGED)
+
+
 def open_face_screen(player, full=False):
     pygame.display.init()
     if full:
@@ -145,7 +168,7 @@ def open_face_screen(player, full=False):
             screen = pygame.display.set_mode(player.size, pygame.SCALED | pygame.FULLSCREEN)
         except pygame.error:
             screen = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
-        pygame.mouse.set_visible(False)
+        hide_face_cursor()
     else:
         screen = pygame.display.set_mode(tuple(2 * side for side in player.size))
     pygame.display.set_caption("Clanki")
@@ -171,10 +194,10 @@ def main():
     index = clips.index(args.clip)
     screen = open_face_screen(player, full=args.full)
     with EmoteAudio() as audio:
-        preview(player, screen, index, audio)
+        preview(player, screen, index, audio, fullscreen=args.full)
 
 
-def preview(player, screen, index, audio):
+def preview(player, screen, index, audio, *, fullscreen=False):
     clips = list(player.clips)
     clock = pygame.time.Clock()
     shown_clip = None
@@ -184,7 +207,7 @@ def preview(player, screen, index, audio):
             for event in pygame.event.get():
                 if event.type == pygame.QUIT:
                     return
-                if event.type == pygame.WINDOWEXPOSED:
+                if face_window_needs_redraw(event.type, fullscreen=fullscreen):
                     refresh = True
                 if event.type == pygame.KEYDOWN:
                     if event.key == pygame.K_ESCAPE:

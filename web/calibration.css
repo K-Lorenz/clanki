@@ -37,6 +37,8 @@
 .cal-probe-color {color: #ffcc70}
 .cal-grip-color {color: #79e4bd}
 .cal-mount-color {color: #ceb2ff}
+.cal-arm-base-color {color: #e0f785}
+.cal-legend .cal-arm-base-color::before {background: transparent; border: 2px solid currentColor}
 .zone-active-color {color: #ff8590}
 #arbeitsraum {scroll-margin-top: .75rem}
 #zone-editor {margin-top: 1rem}

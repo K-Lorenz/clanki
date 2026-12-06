@@ -161,6 +161,8 @@ Im Clanki-Webmenü **Einmessen & Feinjustierung** (`/armcal`) liegen Kamerabild 
 
 Über **3D-Ansicht** lässt sich der Aufbau um die Tischfläche drehen und zoomen. **+Z** zeigt von der Tischfläche nach oben. Die Ansicht zeigt die vier Marken, die Kamera, Prüfpunkt, Greifziel und die gespeicherten oder gerade bearbeiteten Sperrzonen. Bei verfügbarer Armposition stellt sie den Greifer an der zuletzt zurückgemeldeten Position dar. Den Ellbogen rekonstruiert sie aus der Geometrie des RoArm. Fehlen Höhen, kennzeichnet die Ansicht die betroffenen Positionen als XY-Projektionen. Ziehen oder Pfeiltasten drehen das Modell. Mausrad oder ± zoomen, **Ansicht zurücksetzen** stellt den Ausgangsblick wieder her.
 
+Der Ring **Armbasis** markiert den festen Ursprung des Arms in der Draufsicht und im 3D-Modell. Die Legende zeigt seine Koordinaten relativ zum **Tischursprung** an Marke 1. Ohne eingemessene Tischhöhe zeigt sie die XY-Projektion.
+
 Die Kameraansicht zeigt das Rohbild mit dem projizierten Modell. Die Werkzeugerkennung arbeitet mit dem entsprechend entzerrten Bild. Frühere `calib.json`-Dateien bleiben lesbar. In der automatischen Einmessung zeigt der Editor aus der Abbildung errechnete Referenzpunkte, bis vier echte Tischmarken gesetzt werden.
 
 Bei stillstehendem Arm lassen sich Einstellungen auch mit geschlossenem Greifer, bei gelösten Motoren und bei pausierter Erkennung speichern. Ist die Tischkamera offline, verwendet das Menü die Bildgröße aus der letzten Einmessung. Während einer Armbewegung zeigt der Speichern-Knopf den Grund für die Sperre. **Stopp** bricht die automatische Neun-Punkte-Einmessung ab. Der bereits an den Arm gesendete Schritt kann noch auslaufen. Das bisherige Profil bleibt beim Abbruch aktiv.
