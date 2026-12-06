@@ -5,6 +5,7 @@ Werkzeuge aus der Tischkamera. Platzhalter bis die Hardware da ist: Fahrbasis, T
 (protokollieren nur und tun so, als bräuchten sie Zeit, damit die Ablaufsteuerung normal läuft).
 """
 import collections
+import json
 import math
 import os
 import socket
@@ -97,6 +98,7 @@ HAND_LIDAR_AHEAD = 0.10  # m: so weit vor dem Körper zählt der nächste LiDAR-
 LIDAR_Z = CAM_IN_ARM[2] + 0.10  # m: Höhe der LiDAR-Ebene über der Arm-Basis (10 cm über der Kamera, Konrad 05.12.)
 # ponytail: LiDAR waagerecht an der Stelle der Vorderkamera angenommen; sonst eigene Position eintragen
 GRIP_CHECK = 0.5    # s: so oft prüfen, ob der Greifer das Werkzeug noch hält
+GRASPLOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "grasplog")  # Greiftests: Bilder + Daten
 SLAM_HZ = 4.0       # Karten-Updates je Sekunde (jeder Scan = ~10/s fraß ein Viertel der CPU)
 DRIVE_V_MAX = 0.3   # m/s: Höchsttempo der echten Fahrbasis (Ablaufsteuerung plant mit bis zu 0,8)
 DRIVE_W_MAX = 1.0   # rad/s
@@ -1386,7 +1388,7 @@ def teach_save(robot, form):
 
 
 # --- Greifen: Einmessen von Hand, geführte Griffe, Greiftest (greifen.py rechnet) ---
-GREIFEN = {"px": None, "roh": None, "werkzeug": None, "griffe": [], "msg": ""}
+GREIFEN = {"px": None, "roh": None, "werkzeug": None, "griffe": [], "msg": "", "test": None, "bilder": []}
 
 
 def greifen_frei(robot, brain):
@@ -1442,7 +1444,28 @@ def greifen_status(robot):
             "laeuft": robot.calibrating, "fertig": e.fertig, "versatz": e.versatz,
             "punkte": [round(f, 1) for f in e.fehler] if e.fehler else [None] * len(e.punkte),
             "px": GREIFEN["px"], "werkzeug": GREIFEN["werkzeug"], "griffe": len(GREIFEN["griffe"]),
-            "werkzeuge": sorted({d["name"] for d in robot.table_dets if d["name"] in TOOLS})}
+            "werkzeuge": sorted({d["name"] for d in robot.table_dets if d["name"] in TOOLS}),
+            "test": GREIFEN["test"], "bilder": [label for label, _ in GREIFEN["bilder"]]}
+
+
+def _markieren(robot, img, roh=None, ziel=None, arm_xyz=None):
+    """Greifpunkt (lila Kreis), Zielbefehl (rotes Kreuz), gemeldete Armposition (türkises Kreuz) ins Tischbild.
+    Kreuze liegen auf Tischhöhe projiziert; ein hoch stehender Greifer erscheint perspektivisch versetzt."""
+    import cv2
+    import greifen
+    import numpy as np
+    e = robot.greifen
+    if not e.fertig:
+        return img
+    Hi = np.linalg.inv(e.H)
+    to_px = lambda x, y: tuple(int(v) for v in greifen._abbilden(Hi, [(x, y)])[0])
+    if roh:
+        cv2.circle(img, to_px(*roh[:2]), 9, (255, 0, 255), 3)
+    if ziel:
+        cv2.drawMarker(img, to_px(*ziel[:2]), (40, 40, 255), cv2.MARKER_CROSS, 34, 3)
+    if arm_xyz:
+        cv2.drawMarker(img, to_px(*arm_xyz[:2]), (255, 255, 0), cv2.MARKER_TILTED_CROSS, 26, 3)
+    return img
 
 
 def _speichern(robot, e):
@@ -1590,18 +1613,47 @@ def greifen_aktion(robot, brain, action, data):
                 return f"{name} gerade nicht erkannt."
             if problem := robot.grasp_problem(name):
                 return f"{name}: " + ("zu schräg zur Armrichtung." if problem == "skew" else "zu breit für den Greifer.")
+            roh = e.roh(pos[0] * 1000, pos[1] * 1000)
             target = e.ziel(pos[0] * 1000, pos[1] * 1000)
+            test = GREIFEN["test"] = {
+                "werkzeug": name, "greifpunkt": [round(v, 1) for v in roh], "versatz": e.versatz,
+                "ziel": [round(v, 1) for v in target], "arm_unten": None, "gehalten": None}
+            GREIFEN["bilder"] = []
+            stamp = time.strftime("%Y%m%d-%H%M%S")
             robot.calibrating = True
+
+            def bild(label):
+                import cv2
+                p = arm.position()
+                if label.startswith("unten") and p:
+                    test["arm_unten"] = [round(v, 1) for v in p]
+                img = _markieren(robot, robot.table_raw_frame().copy(), roh, target, p)
+                text = f"{label}: Arm " + (" / ".join(f"{v:.0f}" for v in p) if p else "?") + " mm"
+                cv2.putText(img, text, (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 0), 4)
+                cv2.putText(img, text, (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)
+                jpeg = cv2.imencode(".jpg", img)[1].tobytes()
+                GREIFEN["bilder"].append((label, jpeg))
+                os.makedirs(GRASPLOG, exist_ok=True)
+                with open(os.path.join(GRASPLOG, f"{stamp}-{name}-{len(GREIFEN['bilder'])}.jpg"), "wb") as f:
+                    f.write(jpeg)
 
             def run():
                 try:
                     with robot._arm_lock:
-                        ok = arm.pick(*target)
+                        bild("vorher")
+                        ok = test["gehalten"] = arm.pick(*target, schritt=bild)
                         time.sleep(1.0)
                         arm.place(*target)
                         arm.rest()
-                    GREIFEN["msg"] = (f"Greiftest {name} bei x {target[0]:.0f}, y {target[1]:.0f}, z {target[2]:.0f} mm: "
-                                      + ("gehalten." if ok else "daneben (Greifer ganz zu)."))
+                    with open(os.path.join(GRASPLOG, "greiftests.jsonl"), "a") as f:
+                        f.write(json.dumps({"zeit": stamp, **test}) + "\n")
+                    d = "–"
+                    if test["arm_unten"]:
+                        d = f"{math.dist(test['arm_unten'][:2], target[:2]):.0f} mm"
+                    GREIFEN["msg"] = (f"Greiftest {name}: Greifpunkt x {roh[0]:.0f} / y {roh[1]:.0f}, Tisch z {roh[2]:.0f}; "
+                                      f"Versatz quer {e.versatz[0]:+.0f} / entlang {e.versatz[1]:+.0f} / Höhe "
+                                      f"{e.versatz[2]:.0f} → Ziel x {target[0]:.0f} / y {target[1]:.0f} / z {target[2]:.0f} mm; "
+                                      f"Arm unten {d} vom Ziel; " + ("gehalten." if ok else "daneben (Greifer ganz zu)."))
                     log(GREIFEN["msg"])
                 except Exception as exc:
                     GREIFEN["msg"] = f"Arm-Fehler: {exc}"
@@ -1615,9 +1667,19 @@ def greifen_aktion(robot, brain, action, data):
 
 def greifen_page():
     tools = "".join(f'<option>{t}</option>' for t in TOOLS)
-    return html("Greifen", f"""<h2>Greifen einmessen</h2>
-<div class=cams><article><img id=bild src="/greifen.jpg" alt="Tischkamera" style="cursor:crosshair"></article>
-<article><p id=info class=hint></p>
+    return html("Greifen", f"""<style>
+main{{padding-bottom:0}}
+.greifen{{display:grid;grid-template-columns:minmax(0,3fr) minmax(300px,2fr);gap:1rem;height:calc(100vh - 6rem)}}
+.greifen>.kamera{{overflow:hidden}} .greifen>.kamera img{{width:100%;height:auto;display:block}}
+.greifen>.bedienung{{overflow-y:auto;padding-right:.5rem;padding-bottom:6rem}}
+#testbilder img{{width:100%;margin-bottom:.5rem}}
+@media (max-width:800px){{.greifen{{display:block;height:auto}}
+ .greifen>.kamera{{position:sticky;top:0;z-index:5;background:var(--pico-background-color)}}
+ .greifen>.kamera img{{max-height:45vh;object-fit:contain}}}}
+</style>
+<div class=greifen><div class=kamera><img id=bild src="/greifen.jpg" alt="Tischkamera" style="cursor:crosshair">
+<small class=hint>lila = Greifpunkt · rotes Kreuz = Zielbefehl · türkis = Arm laut Rückmeldung (auf Tischhöhe projiziert)</small></div>
+<div class=bedienung><h2>Greifen einmessen</h2><p id=info class=hint></p>
 <p id=msg class=msg role=status style="position:fixed;left:1rem;right:1rem;bottom:1rem;z-index:10;margin:0;
  border:2px solid var(--pico-primary);font-weight:600"></p>
 <fieldset><legend>Klick ins Bild setzt</legend>
@@ -1643,7 +1705,8 @@ hinführen, wie er das Werkzeug dort greifen soll, „Greifen“. Dreimal, jedes
 <details open><summary><strong>3 · Greiftest</strong></summary>
 <p class=hint>Clanki greift das gewählte Werkzeug mit der Einmessung, hebt es an und legt es wieder ab.</p>
 <div class=actions><button class=secondary data-a=erkennen>Werkzeuge erkennen</button>
-<button data-a=test>Greiftest</button></div></details></article></div>
+<button data-a=test>Greiftest</button></div>
+<pre id=testwerte hidden style="white-space:pre-wrap"></pre><div id=testbilder></div></details></div></div>
 <script>
 const post = (a, extra = {{}}) => fetch("/greifen", {{method: "POST", headers: {{"Content-Type": "application/json"}},
   body: JSON.stringify({{action: a, name: werkzeug.value, ...extra}})}}).then(r => r.json()).then(show);
@@ -1655,6 +1718,13 @@ function show(s) {{
     `${{s.versatz[0]}} / entlang ${{s.versatz[1]}} / Höhe ${{s.versatz[2]}} mm · Griffe ${{s.griffe}}/3` +
     (s.locker ? " · Motoren LOCKER" : "") + (s.laeuft ? " · Arm fährt" : "") +
     (s.werkzeuge.length ? " · erkannt: " + s.werkzeuge.join(", ") : "");
+  testwerte.hidden = !s.test;
+  if (s.test) testwerte.textContent = `Greiftest ${{s.test.werkzeug}}\nGreifpunkt (lila)  x/y/Tisch-z: ${{s.test.greifpunkt.join(" / ")}} mm\n` +
+    `Versatz quer/entlang/Höhe: ${{s.test.versatz.join(" / ")}} mm\nZielbefehl (rot)   x/y/z: ${{s.test.ziel.join(" / ")}} mm\n` +
+    `Arm unten gemeldet x/y/z: ${{s.test.arm_unten ? s.test.arm_unten.join(" / ") : "–"}} mm\n` +
+    `gehalten: ${{s.test.gehalten === null ? "läuft …" : s.test.gehalten ? "ja" : "nein"}}`;
+  if (testbilder.children.length !== s.bilder.length)
+    testbilder.innerHTML = s.bilder.map((l, i) => `<figure><img src="/greifen/bild/${{i}}.jpg?t=${{Date.now()}}"><figcaption>${{i + 1}}. ${{l}}</figcaption></figure>`).join("");
 }}
 for (const b of document.querySelectorAll("[data-a]")) b.addEventListener("click", () => post(b.dataset.a));
 bild.addEventListener("click", e => {{
@@ -1747,6 +1817,11 @@ def serve(robot, port, wake=None, stop=None, command=None, abort=None, brain=Non
                     self._json({"error": str(exc)}, 503)
             elif path == "/greifen/status":
                 self._json(greifen_status(robot))
+            elif path.startswith("/greifen/bild/"):
+                try:
+                    self._body(GREIFEN["bilder"][int(path.rsplit("/", 1)[1].split(".")[0])][1], "image/jpeg")
+                except (ValueError, IndexError):
+                    self._json({"error": "Kein Bild."}, 404)
             elif path in streams:
                 self._mjpeg(path)
             else:

@@ -335,16 +335,21 @@ class RoArm:
         self.send(T=100)
         self.wait()
 
-    def pick(self, x_mm, y_mm, z_mm):
+    def pick(self, x_mm, y_mm, z_mm, schritt=None):
         """Werkzeug bei (x, y) in Greifhöhe z greifen: Greifer auf, drüber, langsam runter, zu, langsam losreißen,
-        zügig hoch. -> True, wenn der Greifer danach etwas hält."""
+        zügig hoch. schritt(name): nach jedem Abschnitt (Greiftest macht dort ein Bild).
+        -> True, wenn der Greifer danach etwas hält."""
+        schritt = schritt or (lambda name: None)
         above = max(Z_ABOVE, z_mm + LIFT_MM)
         self.grip(False, wait=False)
         self.move(x_mm, y_mm, above, spd=SPEED_APPROACH)
+        schritt("über dem Ziel")
         self.move(x_mm, y_mm, z_mm, spd=SPEED_DOWN)
         time.sleep(SETTLE)
+        schritt("unten, vor dem Zugreifen")
         self.grip(True)
         self.move(x_mm, y_mm, z_mm + LIFT_MM, spd=SPEED_LIFT)
+        schritt("zugegriffen und angehoben")
         self.move(x_mm, y_mm, above, spd=SPEED_CARRY)
         return self.holding()
 
