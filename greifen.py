@@ -26,6 +26,7 @@ LOCK = threading.RLock()  # Einmessung lesen/schreiben und Bedienhandlungen am A
 MIN_PUNKTE = 4        # weniger: keine Homographie
 GUT_MM = 5.0          # Kalibrierknopf: Restfehler je Punkt darüber = rot, neu messen
 MAX_SCHRAEG = 45.0    # Kalibrierknopf: Grad zwischen Werkzeugachse und Armrichtung, bis zu denen gegriffen wird
+REICHWEITE = (100.0, 430.0)  # Kalibrierknopf: mm Abstand Greifpunkt - Arm-Basis, in dem der Arm greifen kann
 MAX_OEFFNUNG = 60.0   # Kalibrierknopf: mm Öffnungsweite des Greifers
 HOEHE = 10.0          # Kalibrierknopf: mm Greifhöhe über dem Tisch, bis Griffe eingelernt sind
 ANZAHL_GRIFFE = 5     # empfohlene Kalibriergriffe, über den Tisch verteilt

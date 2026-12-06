@@ -63,6 +63,8 @@ LINES = {  # Clänki ist immer den Tränen nahe (Stimme "Clänki weinerlich")
               "Moment... ich schaff das... vielleicht..."],
     "skew": ["Ich krieg {t} so schräg nicht zu fassen... legst du es bitte gerade zu meinem Arm?",
              "So schräg geht das nicht... dreh das Werkzeug bitte Richtung Arm... bitte..."],
+    "reach": ["Da komm ich nicht hin... {t} liegt zu weit weg. Legst du es näher zu mir?",
+              "{T} ist außer meiner Reichweite... schiebst du es mir ein Stück her?"],
     "wide": ["Mein Greifer passt nicht um {t}... er ist halt so klein... legst du es anders hin?",
              "Da komm ich nicht drum... kannst du {t} anders hinlegen? Bitte?"],
     "failed": ["Ich... ich schaff es einfach nicht... legst du es mir anders hin?",
@@ -93,7 +95,7 @@ FACE_REACTION_TIMES = {  # s
 FACE_STATUS = {
     "gone": "confused", "lost": "disappointed", "here": "excited",
     "blocked": "worried", "stuck": "worried", "giveup": "disappointed", "dropped": "surprised",
-    "retry": "confused", "skew": "confused", "wide": "confused", "failed": "disappointed",
+    "retry": "confused", "skew": "confused", "wide": "confused", "reach": "confused", "failed": "disappointed",
 }
 
 

@@ -22,8 +22,10 @@ MAX_AREA = 0.15     # größer = Arm, Ärmel, Tischkante → ignorieren
 MIN_SIM = 0.45      # darunter: "unknown"
 ZONE_MIN = 0.2      # helle Ablagefläche muss mindestens so viel vom Bild ausmachen, sonst ganzes Bild
 ZONE_MAX_SAT = 45   # Ablagefläche ist farblos (weiß/grau); Holz, Teppich usw. sind gesättigter
-ZONE_INSET = 15     # px; so weit wird ihr Rand eingezogen (Kante und Schatten zählen nicht als Werkzeug)
-ZONE_RIM = 7        # px; Teile, die so nah an den Zonenrand reichen, kommen von außen (Arm, Kabel, Kreuze)
+ZONE_GROW = 25      # px; so weit reicht die Suche über die helle Fläche hinaus: Werkzeuge an der Tischkante zählen mit
+                    # (Konrad 06.12.: bis an die Grenzen erkennen; ob der Arm hinkommt, entscheidet greifen.REICHWEITE)
+ZONE_KERN = 15      # px; Rand der hellen Fläche, in dem Kante und Schatten liegen
+KERN_ANTEIL = 0.5   # Kalibrierknopf: so viel eines Teils muss innerhalb des Kerns liegen (Tischkante allein fliegt raus)
 GRASP_MIN_SIM = 0.5  # angelernte Greifstelle muss mindestens so ähnlich sein, sonst Formregel (vision.grasp)
 GRASP_NEG_W = 1.0    # Abzug für Ähnlichkeit zu Stellen, an denen ein Griff schon schiefging
 GRASP_DIST_W = 0.5   # nur Fehlgriffe bekannt: nahe an der Formregel bleiben (Abzug je Werkzeuglänge Abstand)
@@ -35,7 +37,7 @@ PATCH = 14           # DINOv2-Bildstück in px (224/14 = 16 x 16 Stücke je Auss
 def find_zone(frame):
     """Helle Ablagefläche selbst finden: größte helle UND farblose Fläche (heller Holzboden ist hell, aber
     orange), Löcher der Werkzeuge per konvexer Hülle geschlossen, Rand etwas eingezogen.
-    -> Maske, oder None, wenn keine klare Fläche da ist."""
+    -> Maske (konvexe Hülle), oder None, wenn keine klare Fläche da ist."""
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
     _, bright = cv2.threshold(cv2.GaussianBlur(gray, (9, 9), 0), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
     bright &= ((cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)[..., 1] < ZONE_MAX_SAT) * 255).astype(np.uint8)
@@ -49,7 +51,7 @@ def find_zone(frame):
     pts = cv2.findNonZero((labels == biggest).astype(np.uint8))
     zone = np.zeros_like(gray)
     cv2.fillPoly(zone, [cv2.convexHull(pts)], 255)
-    return cv2.erode(zone, np.ones((ZONE_INSET, ZONE_INSET), np.uint8))
+    return zone
 
 
 def segment(frame, roi=None, border=False):
@@ -68,9 +70,12 @@ def segment(frame, roi=None, border=False):
         zone = np.zeros_like(mask)
         # konvexe Hülle: die Kreuze sind in Klick-Reihenfolge gespeichert, als Vieleck sonst eine "Fliege"
         cv2.fillPoly(zone, [cv2.convexHull(np.int32(roi))], 255)
-        mask &= zone
-    elif (zone := find_zone(frame)) is not None:
-        mask &= zone
+    else:
+        zone = find_zone(frame)
+    kern = None
+    if zone is not None:
+        mask &= cv2.dilate(zone, np.ones((ZONE_GROW, ZONE_GROW), np.uint8))
+        kern = cv2.erode(zone, np.ones((ZONE_KERN, ZONE_KERN), np.uint8))
     # Glanzlichter auf dem Griff sind weder dunkel noch farbig: ohne großes Schließen fraßen sie Kerben in die Kontur
     mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (CLOSE_PX, CLOSE_PX)))
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
@@ -78,19 +83,15 @@ def segment(frame, roi=None, border=False):
     H, W = mask.shape
     area = H * W
 
-    # Rand der Ablagezone: was ihn berührt, ragt von außen herein (Arm, Ärmel, Kabel, Kalibrierkreuze in den
-    # Ecken) - Werkzeuge liegen ganz innerhalb
-    rim = cv2.subtract(zone, cv2.erode(zone, np.ones((ZONE_RIM, ZONE_RIM), np.uint8))) if zone is not None else None
-
-    def inside(c):  # am Bild- oder Zonenrand = Ärmel, Tischkante, Halbes -> kein greifbares Werkzeug
+    def inside(c):  # am Bildrand = Arm, Ärmel, Halbes; überwiegend außerhalb des Kerns = Tischkante/Schatten
         x, y, w, h = cv2.boundingRect(c)
         if not (x > 2 and y > 2 and x + w < W - 2 and y + h < H - 2):
             return False
-        if rim is None:
+        if kern is None:
             return True
         one = np.zeros_like(mask)
         cv2.drawContours(one, [c], -1, 255, -1)
-        return not (one & rim).any()
+        return cv2.countNonZero(one & kern) >= KERN_ANTEIL * cv2.countNonZero(one)
 
     return [c for c in contours if MIN_AREA * area < cv2.contourArea(c) < MAX_AREA * area and (border or inside(c))]
 
@@ -271,6 +272,16 @@ def save_grasps(items, embed=None, replace=False):
     np.savez(GRASPS, feats=feats[keep], names=names[keep], ok=oks[keep])
     names, oks = names[keep], oks[keep]
     return {str(n): int(((names == n) & oks).sum()) for n in dict.fromkeys(names)}
+
+
+def delete_grasps(name):
+    """Alle angelernten Greifstellen eines Werkzeugs vergessen. -> Anzahl gelöschter."""
+    if not os.path.exists(GRASPS):
+        return 0
+    g = np.load(GRASPS)
+    keep = g["names"] != name
+    np.savez(GRASPS, feats=g["feats"][keep], names=g["names"][keep], ok=g["ok"][keep])
+    return int((~keep).sum())
 
 
 def _newest(names, limit):

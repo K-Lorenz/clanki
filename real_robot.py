@@ -675,13 +675,18 @@ class RealRobot:
         return True
 
     def grasp_problem(self, name):
-        """Kann der Greifer das Werkzeug so packen, wie es zuletzt erkannt wurde? -> None, "skew" oder "wide"."""
+        """Kann der Greifer das Werkzeug so packen, wie es zuletzt erkannt wurde?
+        -> None, "reach" (Arm kommt nicht hin), "skew" (zu schräg) oder "wide" (zu breit)."""
+        import greifen
         import vision
         with self._detect_lock:
             dets = [d for d in self.table_dets if d["name"] == name]
             if not dets or not self._table or self._table[0].H is None:
                 return None
             d = max(dets, key=lambda d: d["conf"])
+            x, y = vision.to_table(self._table[0].H, d["center"])
+            if not greifen.REICHWEITE[0] <= math.hypot(x, y) * 1000 <= greifen.REICHWEITE[1]:
+                return "reach"
             return vision.grasp_check(self._table[0].H, d["poly"], d["center"], d["angle"])
 
     def _werkzeuglage(self, name):
@@ -1590,12 +1595,13 @@ def greifpunkt_setzen(robot, name, xy):
         return f"Klick liegt nicht auf {name}. Erst „zeigen“ (Arm fest und aus dem Bild), dann aufs Werkzeug klicken."
     finder = robot.table_source()[0].tool_finder
     with robot._detect_lock:
-        table.save_grasps([(frame, hit[0]["poly"].astype("int32").reshape(-1, 1, 2), name, xy, True)],
-                          embed=finder.embed, replace=True)
+        anzahl = table.save_grasps([(frame, hit[0]["poly"].astype("int32").reshape(-1, 1, 2), name, xy, True)],
+                                   embed=finder.embed).get(name, 1)
         finder.reload()
         robot._tools_cache = None
     GREIFEN["roh"] = None
-    return f"Greifpunkt für {name} gespeichert. „zeigen“ prüft, ob der lila Kreis jetzt dort sitzt."
+    return (f"Greifpunkt für {name} dazugelernt ({anzahl} insgesamt). Liegt das Werkzeug auch mal andersherum "
+            f"(gewendet oder gedreht), dort ebenfalls klicken. „zeigen“ prüft den lila Kreis.")
 
 
 def greifen_aktion(robot, brain, action, data):
@@ -1631,6 +1637,14 @@ def greifen_aktion(robot, brain, action, data):
         _speichern(robot, e)
         return f"Kamera neu eingemessen ({len(neu)} Punkte, bis {weg:.0f} px verschoben, Restfehler bis " \
                f"{max(robot.greifen.fehler):.1f} mm)."
+    if action == "greifpunkte_weg":
+        import table
+        name = data.get("name")
+        n = table.delete_grasps(name)
+        if robot._table is not None:
+            robot._table[0].tool_finder.reload()
+        robot._tools_cache = None
+        return f"{n} Greifpunkte von {name} gelöscht. Jetzt greift Clanki dort an der dicksten Stelle."
     if action == "punkte_neu":
         _speichern(robot, greifen.Einmessung({"versatz": e.versatz}))
         GREIFEN.update(px=None, roh=None, griffe=[])
@@ -1758,8 +1772,8 @@ def greifen_aktion(robot, brain, action, data):
                 return "Erst einmessen."
             if robot.tools().get(name) is None:
                 return f"{name} gerade nicht erkannt."
-            if robot.grasp_problem(name) == "wide":
-                return f"{name}: zu breit für den Greifer."
+            if (problem := robot.grasp_problem(name)) in ("wide", "reach"):
+                return f"{name}: " + ("zu breit für den Greifer." if problem == "wide" else "außer Reichweite des Arms.")
             test = GREIFEN["test"] = {"werkzeug": name, "versatz": None, "greifpunkt": None, "ziel": None,
                                       "arm_unten": None, "gehalten": None, "drehungen": []}
             GREIFEN["bilder"] = []
@@ -1887,7 +1901,9 @@ anklicken. Rote Punkte (Restfehler über 5 mm) neu messen.</p>
 <button class="secondary outline" data-a=punkte_neu>Alle Punkte löschen</button></div></details>
 <details open><summary><strong>Greifpunkt festlegen</strong></summary>
 <p class=hint>Werkzeug wählen, „zeigen“, oben „Greifpunkt“ wählen und im Bild auf die Stelle klicken, an der gegriffen
-werden soll (z. B. Ratsche: am Griff). Gilt ab sofort für Greiftest und Aufträge.</p></details>
+werden soll (z. B. Ratsche: am Griff). Jeder Klick kommt dazu: das Werkzeug auch mal gewendet/andersherum hinlegen,
+„zeigen“, wieder klicken. Gilt ab sofort für Greiftest und Aufträge.</p>
+<div class=actions><button class="secondary outline" data-a=greifpunkte_weg>Greifpunkte dieses Werkzeugs löschen</button></div></details>
 <details open><summary><strong>2 · Kalibriergriffe (5, über den Tisch verteilt)</strong></summary>
 <p class=hint>Werkzeug hinlegen, „zeigen“: lila Kreis = Clankis Greifpunkt. Arm festhalten, „Arm locker“, Greifer so
 hinführen, wie er das Werkzeug dort greifen soll, „Greifen“. Jeder Griff zählt sofort (blaue Punkte G1…); der
