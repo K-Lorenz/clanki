@@ -16,15 +16,14 @@ from collections import deque
 from alignment import DEFAULT_TOLERANCE_DEG, axis_error, plan_nudge
 from direct_motion import DirectCommands
 from lidar import BINS, bin_angle
-from robot import DETECTION_FPS_DEFAULT, valid_scan
+from robot import valid_scan
+from runtime_settings import DEFAULT_FOLLOW, FOLLOW_DEFAULTS, FOLLOW_LIMITS, FOLLOW_NAMES, FOLLOW_SPEED
+from runtime_settings import SettingsWriteError, follow_values
 
 V_MAX = 0.8        # m/s im Freien
 SLOW_FROM = 1.5    # ab hier bremsen (m, LiDAR vorn)
 STOP_AT = 0.4      # harte Stoppzone (m)
 ARRIVE_AT = 0.75   # Abstand zur Person bei Ankunft (m)
-FOLLOW_SPEED = 0.15  # m/s, Startwert des Temporeglers
-FOLLOW_LIMITS = {"speed": (0.05, 0.30), "detection_fps": (2, 8), "search_angle": (0.0, 180.0),
-                 "stop_distance": (0.6, 3.0), "distance_tolerance": (0.05, 0.50), "center_tolerance": (5, 60)}
 FOLLOW_BRAKE_RANGE = 0.6  # Kalibrierknopf: ab diesem Abstand vor dem Haltepunkt linear verlangsamen (m)
 REAR_STOP = 0.60  # m vom LiDAR bis zum Mindestabstand hinter der Basis
 REAR_STOP_MARGIN = 0.02  # m vor der hinteren Stoppzone die Räder ganz anhalten
@@ -35,9 +34,6 @@ REAR_SECTORS = tuple((i, bin_angle(i)) for i in range(BINS)
 FOLLOW_W_MAX = 1.0  # rad/s, Drehgrenze der Fahrbasis
 SEARCH_COMMAND_HORIZON = 0.75  # s: 0,5 s Basis-Watchdog plus Spielraum für Prüftakt und Regellatenz
 SEARCH_ANGLE_TOL = math.radians(0.20)  # Kalibrierknopf: unter dieser Restdrehung Räder ausschalten
-DEFAULT_FOLLOW = "white_cap"
-FOLLOW_NAMES = {"person": "der Person", "red_hair": "der Person mit roten Haaren",
-                "white_cap": "der Person mit weißer Kappe"}
 CAP_SEARCH_DELAY = 3.0  # s ohne Sichtung vor der Suchdrehung
 CAP_SEARCH_W = 0.30  # Kalibrierknopf: langsame Suche ohne sichtbares Ziel (rad/s)
 CENTER_W = 0.50    # rad/s bei vollem Bildversatz und Standardtempo; auch bei verzögerten Bildern ruhig einregeln
@@ -110,7 +106,7 @@ VISION_OFF_MESSAGE = "Die Bilderkennung ist aus. Schalte sie im Stream auf Auto 
 
 
 class Brain(DirectCommands):
-    def __init__(self, robot, say=print, *, clock=time.monotonic):
+    def __init__(self, robot, say=print, *, clock=time.monotonic, preferences=None):
         self.robot = robot
         self.say = say  # Meldungen an den Nutzer (Voice-Agent oder print)
         self.q = queue.Queue()
@@ -119,10 +115,13 @@ class Brain(DirectCommands):
         self.timer = 0.0
         self.cmd = (0.0, 0.0)
         self._control_lock = threading.RLock()
-        self._follow_settings = dict(speed=FOLLOW_SPEED, detection_fps=DETECTION_FPS_DEFAULT,
-                                     search_angle=180.0, stop_distance=1.5, distance_tolerance=0.20,
-                                     center_tolerance=20, target=DEFAULT_FOLLOW)
+        self._settings_lock = threading.RLock()
+        self._preferences = preferences
+        self._follow_settings = FOLLOW_DEFAULTS.copy() if preferences is None else preferences.follow
+        if preferences is not None:
+            self.robot.detection_fps = self._follow_settings["detection_fps"]
         self._target_revision = self._active_revision = 0
+        self._restarting = self._dispatch_active = False
         self._searched_for_person = False
         self._stop_pending = None
         self.grip_pending = False
@@ -264,15 +263,20 @@ class Brain(DirectCommands):
             return f"Unbekanntes Merkmal. Möglich: {', '.join(FOLLOW_NAMES)}."
         if self.robot.arm != "home" or self.robot.busy():
             return "Folgen geht nur mit ruhendem Arm in Ruhepose."
-        with self._control_lock:
-            if generation != self._stop_generation or self._stop_pending:
+        with self._settings_lock:
+            with self._control_lock:
+                if generation != self._stop_generation or self._stop_pending:
+                    return "Folgeauftrag durch Stopp verworfen."
+                selected = self._follow_settings["target"]
+            if appearance is not None:
+                try:
+                    self.set_follow_settings(target=appearance)
+                except SettingsWriteError as exc:
+                    return str(exc)
+                selected = appearance
+            if not self._queue_if_current(generation, "follow", selected):
                 return "Folgeauftrag durch Stopp verworfen."
-            if appearance is None:
-                appearance = self._follow_settings["target"]
-            else:
-                self.set_follow_settings(target=appearance)
-            self.q.put(("follow", appearance))
-        return f"Ich folge {FOLLOW_NAMES[appearance]}."
+        return f"Ich folge {FOLLOW_NAMES[selected]}."
 
     @property
     def follow_settings(self):
@@ -280,32 +284,25 @@ class Brain(DirectCommands):
             return self._follow_settings.copy()
 
     def set_follow_settings(self, **updates):
-        for key, value in updates.items():
-            if key == "target":
-                if not isinstance(value, str) or value not in FOLLOW_NAMES:
-                    raise ValueError(f"Unbekanntes Ziel: {value}")
-                continue
-            if key not in FOLLOW_LIMITS:
-                raise ValueError(f"Unbekannter Folgeregler: {key}")
-            lo, hi = FOLLOW_LIMITS[key]
-            if isinstance(value, bool) or not isinstance(value, (int, float)) or not lo <= value <= hi:
-                raise ValueError(f"{key} muss eine Zahl von {lo} bis {hi} sein.")
-            if key in ("detection_fps", "center_tolerance"):
-                if int(value) != value:
-                    label = "Die Erkennungsrate" if key == "detection_fps" else "Die Toleranz um die Bildmitte"
-                    raise ValueError(f"{label} muss ganzzahlig zwischen {lo} und {hi} sein.")
-                updates[key] = int(value)
-            else:
-                updates[key] = float(value)
-        with self._control_lock:
-            if "target" in updates and updates["target"] != self._follow_settings["target"]:
-                self._target_revision += 1
-                if self.goal in NAVIGATION_GOALS:
-                    self._brake_now()
-            if "detection_fps" in updates:
-                self.robot.detection_fps = updates["detection_fps"]
-            self._follow_settings.update(updates)
-            return self._follow_settings.copy()
+        updates = follow_values(updates)
+        with self._settings_lock:
+            # Schreibzugriffe dürfen weder den Regeltakt noch einen Stopp blockieren.
+            if self._preferences is not None:
+                self._preferences.save_follow(updates)
+            with self._control_lock:
+                if "detection_fps" in updates:
+                    self.robot.detection_fps = updates["detection_fps"]
+                try:
+                    if "target" in updates and updates["target"] != self._follow_settings["target"]:
+                        self._target_revision += 1
+                        if self.goal in NAVIGATION_GOALS:
+                            self._brake_now()
+                    if updates.get("drive_while_gripping") is False and self._follow_settings["drive_while_gripping"]:
+                        if stop_grip_drive := getattr(self.robot, "stop_grip_drive", None):
+                            stop_grip_drive()
+                finally:
+                    self._follow_settings.update(updates)
+                return self._follow_settings.copy()
 
     def apply_arm_light(self, enabled):
         self.robot.set_arm_light(enabled)
@@ -425,8 +422,17 @@ class Brain(DirectCommands):
     def drive_manually(self, v, w):
         """Manuelle Fahrt übernimmt die Basis, bevor der alte Auftrag erneut senden kann."""
         with self._control_lock:
-            if self._stop_pending == "stop":
-                return
+            if self._restarting or self._stop_pending == "stop":
+                return False
+            r = self.robot
+            if (self.state in ("PICK", "HANDOVER", "RELEASE") or self.grip_pending
+                    or r.arm in ("handover", "blocked", "fistbump")
+                    or (r.holding is not None and r.busy())):
+                if (self._follow_settings.get("drive_while_gripping")
+                        and (self.state == "PICK" or (self.state == "IDLE" and self.grip_pending))
+                        and (drive := getattr(r, "drive_during_grip", None))):
+                    return drive(v, w)
+                return False
             self._stop_generation += 1
             enqueue_stop = not self._stop_pending
             self._stop_pending = "manual"
@@ -438,27 +444,33 @@ class Brain(DirectCommands):
             self.robot.drive(v, w)
             if releasing_pad:
                 self.show_reaction("stopped")
+            return True
 
     def _queue_if_current(self, generation, cmd, arg):
         # Eine vor Stopp begonnene Prüfung darf danach keinen Auftrag nachreichen.
         with self._control_lock:
-            if generation != self._stop_generation or self._stop_pending:
+            if generation != self._stop_generation or self._stop_pending or self._restarting:
                 return False
             self.q.put((cmd, arg))
             return True
 
     def _drain_commands(self):
         while True:
-            try:
-                cmd, arg = self.q.get_nowait()
-            except queue.Empty:
-                return
+            with self._control_lock:
+                if self._restarting:
+                    return
+                try:
+                    cmd, arg = self.q.get_nowait()
+                except queue.Empty:
+                    return
+                self._dispatch_active = True
             try:
                 if cmd == "stop" or not self._stop_pending:
                     self._handle(cmd, arg)
             finally:
-                if cmd in ("grip", "open", "release"):
-                    with self._control_lock:
+                with self._control_lock:
+                    self._dispatch_active = False
+                    if cmd in ("grip", "open", "release"):
                         self.grip_pending = False
 
     def _brake_now(self):

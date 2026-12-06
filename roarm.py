@@ -18,6 +18,7 @@ import sys
 import threading
 import time
 import math
+from contextlib import nullcontext
 from pathlib import Path
 
 from arm_workspace import MotionDenied, Workspace, xyz
@@ -25,6 +26,7 @@ from arm_workspace import MotionDenied, Workspace, xyz
 TEMPERATURE_INTERVAL = 5.0  # s zwischen Messungen, gemeinsam für alle offenen Browser
 TEMPERATURE_MAX_AGE = 15.0
 EMPTY_TEMPERATURES = (None,) * 5  # Servos 11 bis 15 in der Reihenfolge der Firmware
+LIVE_POSITION_IO_TIMEOUT = 0.025  # s je USB-Lese- oder Schreibvorgang der Anzeige
 
 # Kalibrierknöpfe: an der echten Montage nachmessen
 Z_ABOVE = 120.0    # mm über der Arm-Basis: Anfahrhöhe über dem Werkzeug (nach der Einmessung: Tisch + ABOVE_TABLE)
@@ -110,6 +112,16 @@ class HandoverMotion:
             if not write(cmd):
                 raise OSError("Übergabefahrt unvollständig an den Arm übertragen.")
             return True
+
+
+def _feedback_line(line):
+    try:
+        msg = json.loads(line.decode(errors="replace"))
+        if isinstance(msg, dict) and msg.get("T") == 1051:
+            return msg, xyz([msg[key] for key in ("x", "y", "z")])
+    except (ValueError, KeyError):
+        pass
+    return None
 
 
 class RoArm:
@@ -228,13 +240,10 @@ class RoArm:
             if temperature_only and getattr(self.s, "in_waiting", None) == 0:
                 time.sleep(0.005)
                 continue
-            try:
-                msg = json.loads(self.s.readline().decode(errors="replace"))
-                if not isinstance(msg, dict) or msg.get("T") != 1051:
-                    continue
-                pos = xyz([msg[k] for k in ("x", "y", "z")])
-            except (ValueError, KeyError):
+            feedback = _feedback_line(self.s.readline())
+            if feedback is None:
                 continue
+            msg, pos = feedback
             if temperatures and "servo_celsius" in msg:
                 self._save_temperatures(msg)
                 if temperature_only:
@@ -259,6 +268,45 @@ class RoArm:
     def position(self):
         with self._io_lock:
             return self.pos if self.feedback() is not None else None
+
+    def live_position(self, max_cache_age, *, refresh):
+        """Zeitstempel und gemessenes XYZ für die Anzeige, ohne auf laufende USB-Befehle zu warten."""
+        if not self._io_lock.acquire(blocking=False):
+            return None
+        try:
+            stamp = self._feedback_stamp
+            if stamp is not None and self.pos is not None and time.monotonic() - stamp < max_cache_age:
+                return stamp, self.pos
+            if not refresh:
+                return None
+            serial = self.s
+            timeout, write_timeout = serial.timeout, serial.write_timeout
+            try:
+                serial.timeout = serial.write_timeout = LIVE_POSITION_IO_TIMEOUT
+                serial.reset_input_buffer()
+                deadline = time.monotonic() + 2 * LIVE_POSITION_IO_TIMEOUT
+                if self._write({"T": 105}):
+                    pending = b""
+                    while time.monotonic() < deadline:
+                        available = min(serial.in_waiting, 512 - len(pending))
+                        if available == 0:
+                            time.sleep(0.002)
+                            continue
+                        pending += serial.read(available)
+                        while b"\n" in pending:
+                            line, _, pending = pending.partition(b"\n")
+                            if feedback := _feedback_line(line):
+                                # Die Anzeige darf den Positionscache für Bewegungen und das Kameramodell nicht verändern.
+                                return time.monotonic(), feedback[1]
+                        if len(pending) == 512:
+                            break
+            finally:
+                serial.timeout, serial.write_timeout = timeout, write_timeout
+        except OSError:
+            return None
+        finally:
+            self._io_lock.release()
+        return None
 
     def wait(self):
         with self._io_lock:
@@ -464,7 +512,7 @@ class RoArm:
         self.send(T=100)
         self.wait()
 
-    def pick(self, x_mm, y_mm, at_bottom=None):
+    def pick(self, x_mm, y_mm, at_bottom=None, *, grip_window=nullcontext):
         """Werkzeug bei (x, y) greifen. Ein ausdrückliches False von at_bottom() bricht den Griff ab.
 
         Die Rückgabe ist True, wenn der Greifer danach etwas hält.
@@ -476,7 +524,8 @@ class RoArm:
         if at_bottom and at_bottom() is False:
             self.move(x_mm, y_mm, Z_ABOVE)
             return False
-        self.grip(True)
+        with grip_window():
+            self.grip(True)
         self.move(x_mm, y_mm, Z_GRAB + LIFT_MM, spd=SPEED_LIFT)
         self.move(x_mm, y_mm, Z_ABOVE, spd=SPEED_CARRY)
         return self.holding()

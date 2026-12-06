@@ -161,6 +161,8 @@ Im Clanki-Webmenü **Einmessen & Feinjustierung** (`/armcal`) liegen Kamerabild 
 
 Über **3D-Ansicht** lässt sich der Aufbau um die Tischfläche drehen und zoomen. **+Z** zeigt von der Tischfläche nach oben. Die Ansicht zeigt die vier Marken, die Kamera, Prüfpunkt, Greifziel und die gespeicherten oder gerade bearbeiteten Sperrzonen. Bei verfügbarer Armposition stellt sie den Greifer an der zuletzt zurückgemeldeten Position dar. Den Ellbogen rekonstruiert sie aus der Geometrie des RoArm. Fehlen Höhen, kennzeichnet die Ansicht die betroffenen Positionen als XY-Projektionen. Ziehen oder Pfeiltasten drehen das Modell. Mausrad oder ± zoomen, **Ansicht zurücksetzen** stellt den Ausgangsblick wieder her.
 
+Der Ring **Armbasis** markiert den festen Ursprung des Arms in der Draufsicht und im 3D-Modell. Die Legende zeigt seine Koordinaten relativ zum **Tischursprung** an Marke 1. Ohne eingemessene Tischhöhe zeigt sie die XY-Projektion.
+
 Die Kameraansicht zeigt das Rohbild mit dem projizierten Modell. Die Werkzeugerkennung arbeitet mit dem entsprechend entzerrten Bild. Frühere `calib.json`-Dateien bleiben lesbar. In der automatischen Einmessung zeigt der Editor aus der Abbildung errechnete Referenzpunkte, bis vier echte Tischmarken gesetzt werden.
 
 Bei stillstehendem Arm lassen sich Einstellungen auch mit geschlossenem Greifer, bei gelösten Motoren und bei pausierter Erkennung speichern. Ist die Tischkamera offline, verwendet das Menü die Bildgröße aus der letzten Einmessung. Während einer Armbewegung zeigt der Speichern-Knopf den Grund für die Sperre. **Stopp** bricht die automatische Neun-Punkte-Einmessung ab. Der bereits an den Arm gesendete Schritt kann noch auslaufen. Das bisherige Profil bleibt beim Abbruch aktiv.
@@ -178,6 +180,10 @@ Der RoArm-Treiber prüft bei aktiven Zonen vor dem Senden die aktuelle Rückmeld
 Die Grenzen der Quader werden beim Laden oder Speichern einmal aus den Messpunkten ermittelt. Pro Fahrt deckt die Prüfung den Weg mit Abschnitten von höchstens 12 mm ab und vergleicht die zusammengefassten Gelenk- und Greiferhüllen mit den gespeicherten Quadern. Zusätzliche Lehrpunkte im selben Quader verursachen während der Fahrt keinen zusätzlichen Rechenaufwand. Für einen freien Weg von 119 mm dauerte die reine Geometrieprüfung auf einem AMD64-Entwicklungsrechner rund 0,13 ms bei einer Zone, 0,22 ms bei acht und 0,55 ms bei 32 Zonen (Python 3.12, Median aus sieben Reihen à 150 Aufrufen). Die USB-Rückmeldung kommt hinzu. Eine Zeitmessung auf dem Pi steht aus.
 
 Unter **Steuern** schließt **Greifen** die Backen an Ort und Stelle. Danach zeigt derselbe Knopf **Loslassen**. Zur Handführung den Arm abstützen und daneben **Motoren lösen** wählen. Über **Motoren festsetzen** endet die Handführung. Bei aktiven Sperrzonen führt man den Arm dafür von Hand an die angezeigte Freigabeposition zurück.
+
+Mit **Beim Greifen fahren** lässt sich die Basis beim Schließen der Backen mit dem Steuerkreuz bewegen. In dieser Phase fährt sie nur geradeaus, höchstens 0,05 m/s und nur mit freiem LiDAR-Fahrweg. Vor dem Anheben bremst sie. Die Fahreinstellungen und der Modus der Bildanalyse werden für den nächsten Dienststart gespeichert.
+
+Die Kopfzeile zeigt die Motorverriegelung und bietet **Motoren lösen** oder **Motoren festsetzen**. **Reset** neben **Stopp** startet den Clanki-Dienst nach Bestätigung im Leerlauf neu. Unter **Einmessen & Feinjustierung** zeigt die Live-Anzeige bis zu sechs gemessene Greiferpositionen pro Sekunde.
 
 Für **Fistbump anbieten** den leeren Greifer zunächst mit freien Backen schließen und der Kamera die Hand zeigen. Bei der Meldung **Fistbump bereit** kann die Person den stillstehenden Greifer antippen. Stopp, Handverlust oder Zeitablauf beenden das Angebot. Die Simulation zeigt zusätzlich eine kurze Annäherung mit Abstand.
 

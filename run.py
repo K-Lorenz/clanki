@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 from contextlib import ExitStack
+from pathlib import Path
 
 from alignment import DEFAULT_TOLERANCE_DEG
 from brain import Brain
@@ -19,6 +20,7 @@ from emote_audio import EmoteAudio
 from hotspot import HotspotMonitor
 from real_robot import CHAT, RealRobot, compose, serve
 from robot import TOOLS, FakeRobot
+from runtime_settings import RuntimeSettings, settings_path
 
 TICK = 0.05  # s; 20 Hz Regeltakt
 
@@ -109,10 +111,20 @@ def main():
         run(stack, simulation, want_voice, audio, face, screen, hotspot)
 
 
+def under_clanki_service():
+    try:
+        groups = Path("/proc/self/cgroup").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return False
+    return any(group.rsplit(":", 1)[-1].endswith("/clanki.service") for group in groups)
+
+
 def run(stack, simulation, want_voice, audio, face, screen, hotspot):
-    robot = FakeRobot() if simulation else RealRobot()
+    preferences = None if simulation else RuntimeSettings(settings_path())
+    robot = FakeRobot() if simulation else RealRobot(preferences=preferences)
     if not simulation:
         stack.callback(robot.stop)
+    stopping = threading.Event()
     voice = None
 
     def say(text):
@@ -125,7 +137,7 @@ def run(stack, simulation, want_voice, audio, face, screen, hotspot):
         print(text, flush=True)
         CHAT.append(text)
 
-    brain = Brain(robot, say=say)
+    brain = Brain(robot, say=say, preferences=preferences)
     if not simulation:
         robot.vision_brain = brain
     # CLANKI_VOICE=0 (z. B. in ~/.config/clanki.env): ohne ElevenLabs, Steuerung nur über Browser/Tastatur
@@ -139,11 +151,9 @@ def run(stack, simulation, want_voice, audio, face, screen, hotspot):
         serve(robot, port, wake=voice.wake if voice else None, stop=brain.stop,
               command=lambda line: command(brain, line),
               manual_drive=brain.drive_manually,
-              brain=brain)
+              brain=brain, restart=stopping.set if not simulation and under_clanki_service() else None)
     device = "Simulation" if simulation else f"LiDAR: Modell {robot.lidar.info['model']}, {robot.lidar.health}"
     print(f"{device}. Tippe 'help'.", flush=True)
-
-    stopping = threading.Event()
 
     def read_input():
         for line in sys.stdin:
@@ -173,10 +183,7 @@ def run(stack, simulation, want_voice, audio, face, screen, hotspot):
             full = False
     if face:
         import pygame
-        redraw_events = (
-            pygame.WINDOWEXPOSED, pygame.WINDOWSHOWN, pygame.WINDOWRESTORED,
-            pygame.WINDOWFOCUSGAINED, pygame.WINDOWSIZECHANGED,
-        )
+        from face_display import face_window_needs_redraw
     n = 0
     last_tick = time.monotonic()
     while not stopping.is_set():
@@ -195,7 +202,7 @@ def run(stack, simulation, want_voice, audio, face, screen, hotspot):
                 if event.type == pygame.QUIT or (event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE):
                     brain.stop()
                     return
-                if event.type in redraw_events:
+                if face_window_needs_redraw(event.type, fullscreen=True):
                     force = True
                 if event.type == pygame.KEYDOWN and event.key == pygame.K_SPACE and voice:
                     voice.wake()

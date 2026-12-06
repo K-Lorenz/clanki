@@ -239,6 +239,8 @@ class CalibrationWebTests(unittest.TestCase):
             html = page.read()
             self.assertIn(b"cal-camera", html)
             self.assertIn(b'src="/setup3d.js"', html)
+            self.assertIn(b'id="cal-arm-base-position"', html)
+            self.assertIn(b'Armbasis<small id="cal-arm-base-coordinates">', html)
         with self.request("/setup3d.js") as script:
             self.assertEqual(script.headers.get_content_type(), "text/javascript")
             self.assertTrue(script.read())

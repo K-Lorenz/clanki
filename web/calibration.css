@@ -27,6 +27,9 @@
 .cal-orbit-controls {display: flex; flex-wrap: wrap; gap: .35rem; padding: .45rem .7rem .2rem}
 #cal-setup-panel small {display: block; padding: .15rem .7rem .35rem; font-size: .74rem; color: var(--pico-muted-color)}
 #cal-3d-status:empty {display: none}
+.cal-live-gripper {display: flex; flex-wrap: wrap; align-items: baseline; gap: .15rem .65rem;
+  padding: .4rem .8rem; font-size: .82rem; font-variant-numeric: tabular-nums}
+.cal-live-gripper[data-stale=true] span {color: var(--pico-muted-color)}
 .cal-settings h3 {font-size: 1.25rem}
 .cal-settings h4 {font-size: 1rem; margin-block: 1rem .5rem}
 .cal-settings article > :last-child {margin-bottom: 0}
@@ -37,6 +40,8 @@
 .cal-probe-color {color: #ffcc70}
 .cal-grip-color {color: #79e4bd}
 .cal-mount-color {color: #ceb2ff}
+.cal-arm-base-color {color: #e0f785}
+.cal-legend .cal-arm-base-color::before {background: transparent; border: 2px solid currentColor}
 .zone-active-color {color: #ff8590}
 #arbeitsraum {scroll-margin-top: .75rem}
 #zone-editor {margin-top: 1rem}
