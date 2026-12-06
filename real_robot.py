@@ -1553,7 +1553,7 @@ def greifen_aktion(robot, brain, action, data):
                     if p is None:
                         return "Arm antwortet nicht."
                     quer, entlang, hoehe = greifen.abweichung(GREIFEN["roh"], p)
-                    if math.hypot(quer, entlang) > greifen.MAX_ABWEICHUNG or not 0 <= hoehe <= greifen.MAX_ABWEICHUNG:
+                    if math.hypot(quer, entlang) > greifen.MAX_ABWEICHUNG or not -15 <= hoehe <= greifen.MAX_ABWEICHUNG:
                         return (f"Nicht übernommen: Greifer steht {entlang:+.0f} mm entlang, {quer:+.0f} mm quer, "
                                 f"{hoehe:.0f} mm über dem Tisch – zu weit vom lila Kreis. Richtiges Werkzeug? "
                                 f"Arm ist fest; neu „zeigen“ (Arm aus dem Bild) und nochmal führen.")
