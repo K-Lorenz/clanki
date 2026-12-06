@@ -1235,8 +1235,9 @@ def html(title, body, here=""):
 <ul>{nav}<li><button class=stop onclick="fetch('/stop',{{method:'POST'}})">Stopp</button></li></ul></nav>
 <main class=container-fluid>{body}</main>
 <script>
-setInterval(() => fetch("/status").then(r => r.json()).then(s => status.textContent = s.text)
-  .catch(() => status.textContent = "keine Verbindung"), 1000);
+const statusLine = document.getElementById("status");  // window.status ist schon belegt
+setInterval(() => fetch("/status").then(r => r.json()).then(s => statusLine.textContent = s.text)
+  .catch(() => statusLine.textContent = "keine Verbindung"), 1000);
 </script>"""
 
 
@@ -1473,7 +1474,9 @@ def greifen_aktion(robot, brain, action, data):
         return "Alle Punkte gelöscht. Neu einmessen."
     if action == "griffe_weg":
         GREIFEN.update(roh=None, griffe=[])
-        return "Geführte Griffe verworfen."
+        e.versatz = [0.0, 0.0, greifen.HOEHE]
+        _speichern(robot, e)
+        return "Geführte Griffe und gespeicherter Versatz verworfen. Neu: zeigen, Arm locker, führen, Greifen."
     if action == "fest":
         if arm is None:
             return "Kein RoArm angeschlossen."
@@ -1506,6 +1509,8 @@ def greifen_aktion(robot, brain, action, data):
             name = data.get("name")
             if not e.fertig:
                 return "Erst mindestens vier Punkte einmessen."
+            if arm.loose:
+                return "Erst „Arm fest“ und den Arm aus dem Bild – sonst sieht die Kamera den Arm statt des Werkzeugs."
             pos = robot.tools().get(name)
             if pos is None:
                 return f"{name} gerade nicht erkannt."
@@ -1514,7 +1519,8 @@ def greifen_aktion(robot, brain, action, data):
                     f"wie er greifen soll, dann „Greifen“.")
         if action == "greifen":
             if GREIFEN["roh"] is None:
-                return "Erst ein Werkzeug zeigen lassen."
+                return ("Greifer bleibt offen: erst „zeigen“ (vor jedem Griff, Arm fest und aus dem Bild), "
+                        "dann Arm locker, führen, Greifen.")
             if not arm.loose:
                 return "Erst „Arm locker“ und den Greifer hinführen."
             robot.calibrating = True
@@ -1525,17 +1531,28 @@ def greifen_aktion(robot, brain, action, data):
                     p, _ = arm.settle()
                     if p is None:
                         return "Arm antwortet nicht."
-                    arm.grip(True)
+                    quer, entlang, hoehe = greifen.abweichung(GREIFEN["roh"], p)
+                    if math.hypot(quer, entlang) > greifen.MAX_ABWEICHUNG or not 0 <= hoehe <= greifen.MAX_ABWEICHUNG:
+                        return (f"Nicht übernommen: Greifer steht {entlang:+.0f} mm entlang, {quer:+.0f} mm quer, "
+                                f"{hoehe:.0f} mm über dem Tisch – zu weit vom lila Kreis. Richtiges Werkzeug? "
+                                f"Arm ist fest; neu „zeigen“ (Arm aus dem Bild) und nochmal führen.")
                     GREIFEN["griffe"].append((GREIFEN["roh"], p))
-                    arm.grip(False)
+                    # sichtbar zupacken und probehalber anheben, dann wieder ablegen
+                    arm.grip(True)
                     arm.move(p[0], p[1], p[2] + roarm.LIFT_MM, spd=roarm.SPEED_LIFT)
+                    time.sleep(0.5)
+                    held = arm.holding()
+                    arm.move(*p, spd=roarm.SPEED_DOWN)
+                    arm.grip(False)
                     arm.rest()
             finally:
                 robot.calibrating = False
             GREIFEN["roh"] = None
             n = len(GREIFEN["griffe"])
+            gemerkt = (f"Griff {n}/{greifen.ANZAHL_GRIFFE} gemerkt ({entlang:+.0f} mm entlang, {quer:+.0f} mm quer, "
+                       f"{hoehe:.0f} mm über dem Tisch, beim Anheben {'gehalten' if held else 'NICHT gehalten'}).")
             if n < greifen.ANZAHL_GRIFFE:
-                return f"Griff {n}/{greifen.ANZAHL_GRIFFE} gemerkt. Werkzeug woanders hinlegen, wieder „zeigen“."
+                return gemerkt + " Werkzeug woanders hinlegen, „zeigen“, Arm locker, führen, Greifen."
             e.versatz, streuung = e.versatz_aus(GREIFEN["griffe"])
             GREIFEN["griffe"] = []
             _speichern(robot, e)
@@ -1579,7 +1596,9 @@ def greifen_page():
     tools = "".join(f'<option>{t}</option>' for t in TOOLS)
     return html("Greifen", f"""<h2>Greifen einmessen</h2>
 <div class=cams><article><img id=bild src="/greifen.jpg" alt="Tischkamera" style="cursor:crosshair"></article>
-<article><p id=msg class=msg role=status></p><p id=info class=hint></p>
+<article><p id=info class=hint></p>
+<p id=msg class=msg role=status style="position:fixed;left:1rem;right:1rem;bottom:1rem;z-index:10;margin:0;
+ border:2px solid var(--pico-primary);font-weight:600"></p>
 <details open><summary><strong>1 · Punkte</strong></summary>
 <p class=hint>Marke (Münze, Klebepunkt) auf den Tisch legen und im Bild anklicken. Arm festhalten, „Arm locker“,
 Greifermitte (zwischen den Backen) genau auf die Marke setzen, „Punkt übernehmen“. 5–6 Punkte über den ganzen Tisch
@@ -1593,7 +1612,7 @@ verteilt. Rote Punkte (Restfehler über 5 mm) löschen und neu messen.</p>
 hinführen, wie er das Werkzeug dort greifen soll, „Greifen“. Dreimal, jedes Mal woanders hingelegt.</p>
 <div class=actions><select id=werkzeug>{tools}</select><button class=secondary data-a=zeigen>zeigen</button>
 <button data-a=locker>Arm locker</button><button data-a=greifen>Greifen</button></div>
-<div class=actions><button class="secondary outline" data-a=griffe_weg>Griffe verwerfen</button></div></details>
+<div class=actions><button class="secondary outline" data-a=griffe_weg>Griffe und Versatz verwerfen</button></div></details>
 <details open><summary><strong>3 · Greiftest</strong></summary>
 <p class=hint>Clanki greift das gewählte Werkzeug mit der Einmessung, hebt es an und legt es wieder ab.</p>
 <div class=actions><button class=secondary data-a=erkennen>Werkzeuge erkennen</button>
@@ -1603,6 +1622,7 @@ const post = (a, extra = {{}}) => fetch("/greifen", {{method: "POST", headers: {
   body: JSON.stringify({{action: a, name: werkzeug.value, ...extra}})}}).then(r => r.json()).then(show);
 function show(s) {{
   msg.textContent = s.msg || "";
+  msg.hidden = !s.msg;
   const p = s.punkte.map((f, i) => `${{i + 1}}: ${{f === null ? "–" : f + " mm"}}`).join(" · ");
   info.textContent = `${{s.fertig ? "Eingemessen" : "Nicht eingemessen"}} · Punkte ${{p || "keine"}} · Versatz quer ` +
     `${{s.versatz[0]}} / entlang ${{s.versatz[1]}} / Höhe ${{s.versatz[2]}} mm · Griffe ${{s.griffe}}/3` +

@@ -27,6 +27,7 @@ MAX_SCHRAEG = 45.0    # Kalibrierknopf: Grad zwischen Werkzeugachse und Armricht
 MAX_OEFFNUNG = 60.0   # Kalibrierknopf: mm Öffnungsweite des Greifers
 HOEHE = 10.0          # Kalibrierknopf: mm Greifhöhe über dem Tisch, bis Griffe eingelernt sind
 ANZAHL_GRIFFE = 3
+MAX_ABWEICHUNG = 60.0  # Kalibrierknopf: mm; weiter weg vom gezeigten Greifpunkt = falsches Werkzeug/Fehlbedienung
 
 
 def lesen(path=CALIB):
@@ -122,15 +123,18 @@ class Einmessung:
     def versatz_aus(self, griffe):
         """[(roh (x, y, z), geführt (x, y, z))] -> ([quer, entlang, hoehe], Streuung mm). Je Griff die Abweichung
         im Arm-Richtungssystem des Greifpunkts, dann Mittelwert."""
-        werte = []
-        for (x, y, z), g in griffe:
-            entlang, quer = radial(x, y)
-            d = np.array(g[:2]) - (x, y)
-            werte.append([d @ quer, d @ entlang, g[2] - z])
-        w = np.array(werte)
+        w = np.array([abweichung(roh, g) for roh, g in griffe])
         mittel = w.mean(0)
         streuung = float(np.hypot(*(w[:, :2] - mittel[:2]).T).max()) if len(w) > 1 else 0.0
         return [round(float(v), 1) for v in mittel], streuung
+
+
+def abweichung(roh, gefuehrt):
+    """Ein geführter Griff relativ zu Clankis Greifpunkt: (quer, entlang, Höhe über Tisch) in mm."""
+    (x, y, z), g = roh, gefuehrt
+    entlang, quer = radial(x, y)
+    d = np.array(g[:2]) - (x, y)
+    return float(d @ quer), float(d @ entlang), float(g[2] - z)
 
 
 def schraeg_deg(x, y, achse):
@@ -158,6 +162,7 @@ def selftest():
     griffe = [((x, 0.0, e.tisch_z(x, 0)), (x + 10, 5.0, e.tisch_z(x, 0) + 12)) for x in (200, 250, 300)]
     v, streuung = e.versatz_aus(griffe)
     assert v == [5.0, 10.0, 12.0] and streuung < 0.01, (v, streuung)
+    assert abweichung(*griffe[0]) == (5.0, 10.0, 12.0)
     e.versatz = v
     # auf der y-Achse (Arm zeigt nach links): entlang = +y, quer (links davon) = -x
     gx, gy, gz = e.ziel(0, 200)
