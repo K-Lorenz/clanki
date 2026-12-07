@@ -1,5 +1,8 @@
 # Clanki
 
+# This boi won us 2nd place at KIT:Ignite for a personal companion 06.12.26
+# Team: Jonas, Konrad, Stephan
+
 Fahrender Werkstatt-Companion, gebaut in einem 47-h-Robotik-Hackathon: *„Hey Clanki, bring mir die Ratsche“* → Clanki greift das Werkzeug vom Tisch, fährt zu dir und reicht es dir.
 
 Sprache → Ablaufsteuerung → Roboter. Auf dem Raspberry Pi steuert Clanki Fahrbasis und Greifarm. Am PC führt `FakeRobot` dieselben Fahrbefehle in der 2D-Simulation aus.
